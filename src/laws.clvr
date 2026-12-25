@@ -406,3 +406,313 @@ law ui_tooltip_clamped_to_viewport(ax: I16, ay: I16): {
     box.x + box.w <= 792.0f32 &&
     box.y + box.h <= 592.0f32
 }
+
+// ---- v0.2.0 Frame Facade & Fluent Draw Builder laws ---------------------------------------
+
+law frame_fluent_builders_and_z_ordering(): {
+  var frame = frameBegin(800.0f32, 600.0f32, rgb(12u8, 16u8, 24u8))
+  val cam = cameraDefault(800.0f32, 600.0f32)
+  frame.setCamera(cam)
+
+  // Queue out-of-order layers inside camera scope
+  frame.text("TOP").at(10.0f32, 20.0f32).size(18.0f32).align(ALIGN_CENTER).color(colorGold()).layer(10i32).draw(frame)
+  frame.circle(50.0f32, 60.0f32, 15.0f32).fill(colorCyan()).layer(-5i32).draw(frame)
+  frame.rect(rect(0.0f32, 0.0f32, 40.0f32, 20.0f32)).fill(colorRed()).stroke(2.0f32, colorWhite()).radius(4.0f32).layer(0i32).draw(frame)
+  frame.line(vec2(0.0f32, 0.0f32), vec2(20.0f32, 30.0f32)).thickness(3.0f32).color(colorGreen()).layer(2i32).draw(frame)
+  val reg = spriteRegion(textureId(7u32), 0.0f32, 0.0f32, 32.0f32, 32.0f32)
+  frame.sprite(reg).at(100.0f32, 120.0f32).size(64.0f32, 64.0f32).rot(0.5f32).tint(colorWhite()).flip(true, false).layer(5i32).draw(frame)
+
+  // ResetCamera must flush the Z-sorted world draws BEFORE emitting ResetCamera
+  frame.resetCamera()
+  frame.playSound(101u32, 0.8f32, false)
+  frame.stopSound(99u32)
+
+  val stream = frame.finish()
+  val r = decodeDrawStream(stream)
+  when (r) {
+    is Ok -> {
+      // Expected order:
+      // 0: Clear
+      // 1: SetCamera
+      // 2: Circle (layer -5)
+      // 3: Rect fill (layer 0)
+      // 4: RectOutline stroke (layer 0)
+      // 5: Line (layer 2)
+      // 6: Sprite (layer 5)
+      // 7: Text (layer 10)
+      // 8: ResetCamera
+      // 9: AudioPlay
+      // 10: AudioStop
+      val cmds = r.value.share()
+      val okLen = cmds.len == 11u64
+      if (!okLen) {
+        false
+      } else {
+        val c0 = cmds[0u64].share()
+        val c1 = cmds[1u64].share()
+        val c2 = cmds[2u64].share()
+        val c3 = cmds[3u64].share()
+        val c4 = cmds[4u64].share()
+        val c5 = cmds[5u64].share()
+        val c6 = cmds[6u64].share()
+        val c7 = cmds[7u64].share()
+        val c8 = cmds[8u64].share()
+        val c9 = cmds[9u64].share()
+        val c10 = cmds[10u64].share()
+        val okClear = when (c0) { is DrawCmd.Clear -> true; else -> false }
+        val okCam = when (c1) { is DrawCmd.SetCamera -> true; else -> false }
+        val okCirc = when (c2) { is DrawCmd.Circle -> true; else -> false }
+        val okRect = when (c3) { is DrawCmd.Rect -> true; else -> false }
+        val okStroke = when (c4) { is DrawCmd.RectOutline -> true; else -> false }
+        val okLine = when (c5) { is DrawCmd.Line -> true; else -> false }
+        val okSpr = when (c6) {
+          is DrawCmd.Sprite -> c6.texId == 7u32 && c6.flipFlags == FLIP_X
+          else -> false
+        }
+        val okTxt = when (c7) {
+          is DrawCmd.Text -> c7.text == "TOP" && c7.align == ALIGN_CENTER
+          else -> false
+        }
+        val okReset = when (c8) { is DrawCmd.ResetCamera -> true; else -> false }
+        val okPlay = when (c9) { is DrawCmd.AudioPlay -> c9.soundId == 101u32; else -> false }
+        val okStop = when (c10) { is DrawCmd.AudioStop -> c10.soundId == 99u32; else -> false }
+        okClear && okCam && okCirc && okRect && okStroke && okLine && okSpr && okTxt && okReset && okPlay && okStop
+      }
+    }
+    is Err -> false
+  }
+}
+
+law frame_clip_flushes_in_order(): {
+  var frame = frameNew(640.0f32, 480.0f32)
+  frame.rect(rect(0.0f32, 0.0f32, 100.0f32, 100.0f32)).fill(colorBlack()).draw(frame)
+  frame.pushClip(rect(10.0f32, 10.0f32, 80.0f32, 80.0f32))
+  frame.circle(50.0f32, 50.0f32, 20.0f32).fill(colorRed()).draw(frame)
+  frame.popClip()
+  val r = decodeDrawStream(frame.finish())
+  when (r) {
+    is Ok -> {
+      val cmds = r.value.share()
+      if (cmds.len != 4u64) {
+        false
+      } else {
+        val c0 = cmds[0u64].share()
+        val c1 = cmds[1u64].share()
+        val c2 = cmds[2u64].share()
+        val c3 = cmds[3u64].share()
+        (when (c0) { is DrawCmd.Rect -> true; else -> false }) &&
+          (when (c1) { is DrawCmd.PushClip -> true; else -> false }) &&
+          (when (c2) { is DrawCmd.Circle -> true; else -> false }) &&
+          (when (c3) { is DrawCmd.PopClip -> true; else -> false })
+      }
+    }
+    is Err -> false
+  }
+}
+
+// ---- v0.2.0 UiTheme presets & fluent modifiers laws ---------------------------------------
+
+law ui_theme_presets_and_modifiers(): {
+  val dark = uiThemeDark()
+  val light = uiThemeLight()
+  val rpg = uiThemeRpg()
+  val custom = dark
+    .withAccent(colorGreen())
+    .withPanelBg(rgb(10u8, 12u8, 18u8))
+    .withBorder(colorCyan())
+    .withFontSize(18.0f32)
+    .withCornerRadius(10.0f32)
+
+  dark != light &&
+    rpg == uiDefaultTheme() &&
+    custom.accent == colorGreen() &&
+    custom.slotSelected == colorGreen() &&
+    custom.panelBg == rgb(10u8, 12u8, 18u8) &&
+    custom.panelBorder == colorCyan() &&
+    approxEqF32(custom.fontSize, 18.0f32, 0.001f32) &&
+    approxEqF32(custom.cornerRadius, 10.0f32, 0.001f32)
+}
+
+// ---- v0.2.0 Themed Stateful Ui Widget laws ------------------------------------------------
+
+law ui_checkbox_toggles_on_click(): {
+  val vp = rect(0.0f32, 0.0f32, 800.0f32, 600.0f32)
+  var frame = frameNew(800.0f32, 600.0f32)
+
+  val clickIn = inputFromMouse(108.0f32, 108.0f32, true, false)
+  var ui1 = uiNew(vp, clickIn)
+  val r1 = ui1.checkbox(frame, 1u32, 100.0f32, 100.0f32, "VSync", false)
+
+  val hoverOnly = inputFromMouse(108.0f32, 108.0f32, false, false)
+  var ui2 = uiNew(vp, hoverOnly)
+  val r2 = ui2.checkbox(frame, 1u32, 100.0f32, 100.0f32, "VSync", r1)
+
+  val clickAgain = inputFromMouse(108.0f32, 108.0f32, true, false)
+  var ui3 = uiNew(vp, clickAgain)
+  val r3 = ui3.checkbox(frame, 1u32, 100.0f32, 100.0f32, "VSync", r2)
+
+  r1 && r2 && !r3
+}
+
+law ui_slider_drag_and_clamping(mxRaw: I16): {
+  val vp = rect(0.0f32, 0.0f32, 800.0f32, 600.0f32)
+  val bounds = rect(100.0f32, 200.0f32, 200.0f32, 24.0f32)
+  var frame = frameNew(800.0f32, 600.0f32)
+
+  // First click inside slider at midpoint (x=200) -> 50.0
+  val clickMid = inputFromMouse(200.0f32, 212.0f32, true, false)
+  var ui = uiNew(vp, clickMid)
+  val vMid = ui.slider(frame, 10u32, bounds, 0.0f32, 0.0f32, 100.0f32)
+
+  // While active, dragging to arbitrary mxRaw still clamps cleanly to [0, 100]
+  val dragInp = inputFromMouse(mxRaw.toF32(), 212.0f32, true, true)
+  var uiDrag = ui.beginFrame(dragInp, vp, true)
+  val vDrag = uiDrag.slider(frame, 10u32, bounds, vMid, 0.0f32, 100.0f32)
+
+  approxEqF32(vMid, 50.0f32, 0.01f32) &&
+    ui.isActive(10u32) &&
+    vDrag >= 0.0f32 &&
+    vDrag <= 100.0f32
+}
+
+law ui_text_input_typing_backspace_and_enter(): {
+  val vp = rect(0.0f32, 0.0f32, 800.0f32, 600.0f32)
+  val bounds = rect(50.0f32, 50.0f32, 240.0f32, 34.0f32)
+  var frame = frameNew(800.0f32, 600.0f32)
+
+  // Frame 1: click inside -> focuses input
+  val clickIn = inputFromMouse(100.0f32, 65.0f32, true, false)
+  var ui = uiNew(vp, clickIn.share())
+  val res1 = ui.textInput(frame, 42u32, bounds, "", "Enter name...")
+
+  // Frame 2: type "Hi!" via textQueue
+  var chars = Buf<U32>()
+  chars.push(72u32)  // 'H'
+  chars.push(105u32) // 'i'
+  chars.push(33u32)  // '!'
+  val inpType = clickIn.advanceFrame(Buf<U16>(), 100.0f32, 65.0f32, 0u8, 0.0f32, 0.0f32, Buf<TouchPoint>(), chars)
+  var ui2 = ui.beginFrame(inpType.share(), vp, true)
+  val res2 = ui2.textInput(frame, 42u32, bounds, res1.text, "Enter name...")
+
+  // Frame 3: press Backspace -> "Hi"
+  var bsKeys = Buf<U16>()
+  bsKeys.push(KEY_BACKSPACE)
+  val inpBs = inpType.advanceFrame(bsKeys, 100.0f32, 65.0f32, 0u8, 0.0f32, 0.0f32, Buf<TouchPoint>(), Buf<U32>())
+  var ui3 = ui2.beginFrame(inpBs.share(), vp, true)
+  val res3 = ui3.textInput(frame, 42u32, bounds, res2.text, "Enter name...")
+
+  // Frame 4: press Enter -> submitted == true
+  var entKeys = Buf<U16>()
+  entKeys.push(KEY_ENTER)
+  val inpEnt = inpBs.advanceFrame(entKeys, 100.0f32, 65.0f32, 0u8, 0.0f32, 0.0f32, Buf<TouchPoint>(), Buf<U32>())
+  var ui4 = ui3.beginFrame(inpEnt.share(), vp, true)
+  val res4 = ui4.textInput(frame, 42u32, bounds, res3.text, "Enter name...")
+
+  // Frame 5: click outside -> blurs focus
+  val inpBlur = inputFromMouse(500.0f32, 500.0f32, true, false)
+  var ui5 = ui4.beginFrame(inpBlur, vp, true)
+  val res5 = ui5.textInput(frame, 42u32, bounds, res4.text, "Enter name...")
+
+  res1.focused &&
+    res2.text == "Hi!" &&
+    !res2.submitted &&
+    res3.text == "Hi" &&
+    !res3.submitted &&
+    res4.text == "Hi" &&
+    res4.submitted &&
+    res4.focused &&
+    !res5.focused
+}
+
+law ui_scroll_area_wheel_clamping_and_clip(): {
+  val vp = rect(0.0f32, 0.0f32, 800.0f32, 600.0f32)
+  val bounds = rect(40.0f32, 40.0f32, 220.0f32, 120.0f32)
+  // contentHeight=300 => maxScroll=180
+  var frame = frameNew(800.0f32, 600.0f32)
+
+  // Wheel down by +60 inside bounds
+  val inpDown = inputEmpty().advanceFrame(Buf<U16>(), 100.0f32, 100.0f32, 0u8, 0.0f32, 60.0f32, Buf<TouchPoint>(), Buf<U32>())
+  var ui1 = uiNew(vp, inpDown)
+  val s1 = ui1.scrollArea(frame, 77u32, bounds, 300.0f32, 20.0f32)
+  ui1.endScrollArea(frame)
+
+  // Wheel past bottom (+500) clamps to maxScroll (180)
+  val inpPast = inputEmpty().advanceFrame(Buf<U16>(), 100.0f32, 100.0f32, 0u8, 0.0f32, 500.0f32, Buf<TouchPoint>(), Buf<U32>())
+  var ui2 = uiNew(vp, inpPast)
+  val s2 = ui2.scrollArea(frame, 77u32, bounds, 300.0f32, s1.scrollY)
+  ui2.endScrollArea(frame)
+
+  // Wheel past top (-500) clamps to 0
+  val inpTop = inputEmpty().advanceFrame(Buf<U16>(), 100.0f32, 100.0f32, 0u8, 0.0f32, -500.0f32, Buf<TouchPoint>(), Buf<U32>())
+  var ui3 = uiNew(vp, inpTop)
+  val s3 = ui3.scrollArea(frame, 77u32, bounds, 300.0f32, s2.scrollY)
+  ui3.endScrollArea(frame)
+
+  // Verify PushClip and PopClip were emitted cleanly
+  val dec = decodeDrawStream(frame.finish())
+  var pushCount = 0u32
+  var popCount = 0u32
+  val streamOk = when (dec) {
+    is Ok -> {
+      val cmds = dec.value.share()
+      for (i in 0u64 until cmds.len) {
+        val ci = cmds[i].share()
+        when (ci) {
+          is DrawCmd.PushClip -> { pushCount = pushCount + 1u32 }
+          is DrawCmd.PopClip -> { popCount = popCount + 1u32 }
+          else -> {}
+        }
+      }
+      pushCount == 3u32 && popCount == 3u32
+    }
+    is Err -> false
+  }
+
+  approxEqF32(s1.scrollY, 80.0f32, 0.01f32) &&
+    approxEqF32(s1.maxScroll, 180.0f32, 0.01f32) &&
+    approxEqF32(s2.scrollY, 180.0f32, 0.01f32) &&
+    approxEqF32(s3.scrollY, 0.0f32, 0.01f32) &&
+    streamOk
+}
+
+law ui_modal_centered_inside_viewport(wRaw: U8, hRaw: U8): {
+  val vp = rect(0.0f32, 0.0f32, 960.0f32, 540.0f32)
+  val reqW = (wRaw.toU32() * 3u32 + 120u32).toF32()
+  val reqH = (hRaw.toU32() * 2u32 + 100u32).toF32()
+  val ui = uiNew(vp, inputEmpty())
+  var frame = frameNew(960.0f32, 540.0f32)
+
+  val outer = ui.modalRect(reqW, reqH)
+  val inner = ui.modal(frame, "Settings", reqW, reqH)
+
+  val centerOk = approxEqF32(outer.center().x, vp.center().x, 0.01f32) &&
+    approxEqF32(outer.center().y, vp.center().y, 0.01f32)
+  val boundsOk = outer.x >= vp.x &&
+    outer.y >= vp.y &&
+    outer.right() <= vp.right() &&
+    outer.bottom() <= vp.bottom()
+  val innerOk = inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.right() <= outer.right() &&
+    inner.bottom() <= outer.bottom()
+
+  centerOk && boundsOk && innerOk
+}
+
+law ui_generic_grid_and_progress_bar(): {
+  val vp = rect(0.0f32, 0.0f32, 800.0f32, 600.0f32)
+  var frame = frameNew(800.0f32, 600.0f32)
+  // 3x2 grid at (10, 10), cellSize=40, gap=10 => cell 4 is row=1, col=1 => x in [60,100], y in [60,100]
+  val inp = inputFromMouse(75.0f32, 75.0f32, true, false)
+  val ui = uiNew(vp, inp)
+  val clicked = ui.grid(frame, vec2(10.0f32, 10.0f32), 3u32, 2u32, 40.0f32, 10.0f32, 0i32)
+  ui.progressBarBuilder(rect(10.0f32, 140.0f32, 200.0f32, 22.0f32), 75.0f32, 100.0f32, "75%")
+    .fillColor(colorGreen())
+    .draw(frame)
+  val r = decodeDrawStream(frame.finish())
+  val streamOk = when (r) {
+    is Ok -> r.value.len > 10u64
+    is Err -> false
+  }
+  clicked == 4i32 && streamOk
+}

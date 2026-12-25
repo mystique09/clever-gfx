@@ -1,0 +1,331 @@
+package clever_gfx
+
+// UI theming system (`UiTheme`) with curated built-in palettes (Dark, Light, RPG)
+// and fluent customization modifiers (`.withAccent`, `.withPanelBg`, `.withBorder`,
+// `.withFontSize`, `.withCornerRadius`, `.withTextColor`).
+
+data UiTheme(
+  val panelBg: Color,
+  val panelBorder: Color,
+  val titleBg: Color,
+  val textColor: Color,
+  val mutedText: Color,
+  val accent: Color,
+  val accentText: Color,
+  val buttonBg: Color,
+  val buttonHover: Color,
+  val buttonActive: Color,
+  val buttonBorder: Color,
+  val inputBg: Color,
+  val inputBorder: Color,
+  val inputFocusBorder: Color,
+  val trackBg: Color,
+  val slotBg: Color,
+  val slotHover: Color,
+  val slotSelected: Color,
+  val slotBorder: Color,
+  val tooltipBg: Color,
+  val tooltipBorder: Color,
+  val backdrop: Color,
+  val fontSize: F32,
+  val cornerRadius: F32,
+  val borderWidth: F32
+)
+
+impl Eq for UiTheme {
+  fun eq(&this, other: &UiTheme): Bool =
+    this.panelBg == other.panelBg &&
+      this.panelBorder == other.panelBorder &&
+      this.titleBg == other.titleBg &&
+      this.textColor == other.textColor &&
+      this.mutedText == other.mutedText &&
+      this.accent == other.accent &&
+      this.accentText == other.accentText &&
+      this.buttonBg == other.buttonBg &&
+      this.buttonHover == other.buttonHover &&
+      this.buttonActive == other.buttonActive &&
+      this.buttonBorder == other.buttonBorder &&
+      this.inputBg == other.inputBg &&
+      this.inputBorder == other.inputBorder &&
+      this.inputFocusBorder == other.inputFocusBorder &&
+      this.trackBg == other.trackBg &&
+      this.slotBg == other.slotBg &&
+      this.slotHover == other.slotHover &&
+      this.slotSelected == other.slotSelected &&
+      this.slotBorder == other.slotBorder &&
+      this.tooltipBg == other.tooltipBg &&
+      this.tooltipBorder == other.tooltipBorder &&
+      this.backdrop == other.backdrop &&
+      this.fontSize.toBits() == other.fontSize.toBits() &&
+      this.cornerRadius.toBits() == other.cornerRadius.toBits() &&
+      this.borderWidth.toBits() == other.borderWidth.toBits()
+}
+
+// Modern dark slate UI theme with vibrant sky-blue accent.
+fun uiThemeDark(): UiTheme =
+  UiTheme(
+    rgba(20u8, 24u8, 34u8, 238u8),   // panelBg
+    rgba(66u8, 78u8, 104u8, 255u8),  // panelBorder
+    rgba(30u8, 36u8, 52u8, 248u8),   // titleBg
+    rgba(238u8, 242u8, 250u8, 255u8),// textColor
+    rgba(148u8, 162u8, 188u8, 255u8),// mutedText
+    rgba(56u8, 152u8, 255u8, 255u8), // accent
+    rgba(255u8, 255u8, 255u8, 255u8),// accentText
+    rgba(38u8, 46u8, 66u8, 255u8),   // buttonBg
+    rgba(52u8, 64u8, 92u8, 255u8),   // buttonHover
+    rgba(56u8, 152u8, 255u8, 255u8), // buttonActive
+    rgba(88u8, 106u8, 142u8, 255u8), // buttonBorder
+    rgba(14u8, 17u8, 25u8, 245u8),   // inputBg
+    rgba(72u8, 86u8, 114u8, 255u8),  // inputBorder
+    rgba(56u8, 152u8, 255u8, 255u8), // inputFocusBorder
+    rgba(16u8, 20u8, 30u8, 235u8),   // trackBg
+    rgba(26u8, 32u8, 46u8, 238u8),   // slotBg
+    rgba(46u8, 58u8, 84u8, 248u8),   // slotHover
+    rgba(56u8, 152u8, 255u8, 255u8), // slotSelected
+    rgba(76u8, 90u8, 118u8, 255u8),  // slotBorder
+    rgba(12u8, 15u8, 22u8, 248u8),   // tooltipBg
+    rgba(56u8, 152u8, 255u8, 255u8), // tooltipBorder
+    rgba(6u8, 9u8, 16u8, 172u8),     // backdrop
+    14.0f32,                         // fontSize
+    6.0f32,                          // cornerRadius
+    1.5f32                           // borderWidth
+  )
+
+// Crisp daylight light UI theme with cobalt blue accent.
+fun uiThemeLight(): UiTheme =
+  UiTheme(
+    rgba(246u8, 248u8, 252u8, 244u8),// panelBg
+    rgba(196u8, 205u8, 220u8, 255u8),// panelBorder
+    rgba(232u8, 237u8, 246u8, 250u8),// titleBg
+    rgba(24u8, 30u8, 44u8, 255u8),   // textColor
+    rgba(104u8, 116u8, 138u8, 255u8),// mutedText
+    rgba(37u8, 99u8, 235u8, 255u8),  // accent
+    rgba(255u8, 255u8, 255u8, 255u8),// accentText
+    rgba(230u8, 236u8, 245u8, 255u8),// buttonBg
+    rgba(212u8, 222u8, 238u8, 255u8),// buttonHover
+    rgba(37u8, 99u8, 235u8, 255u8),  // buttonActive
+    rgba(168u8, 180u8, 202u8, 255u8),// buttonBorder
+    rgba(255u8, 255u8, 255u8, 255u8),// inputBg
+    rgba(176u8, 188u8, 208u8, 255u8),// inputBorder
+    rgba(37u8, 99u8, 235u8, 255u8),  // inputFocusBorder
+    rgba(216u8, 223u8, 236u8, 255u8),// trackBg
+    rgba(236u8, 240u8, 248u8, 245u8),// slotBg
+    rgba(218u8, 228u8, 244u8, 255u8),// slotHover
+    rgba(37u8, 99u8, 235u8, 255u8),  // slotSelected
+    rgba(182u8, 194u8, 214u8, 255u8),// slotBorder
+    rgba(252u8, 253u8, 255u8, 250u8),// tooltipBg
+    rgba(37u8, 99u8, 235u8, 255u8),  // tooltipBorder
+    rgba(15u8, 23u8, 42u8, 130u8),   // backdrop
+    14.0f32,                         // fontSize
+    6.0f32,                          // cornerRadius
+    1.5f32                           // borderWidth
+  )
+
+// Classic fantasy RPG HUD theme with deep navy panels and royal gold highlights.
+fun uiThemeRpg(): UiTheme =
+  UiTheme(
+    rgba(22u8, 26u8, 38u8, 232u8),   // panelBg
+    rgba(96u8, 114u8, 148u8, 255u8), // panelBorder
+    rgba(36u8, 44u8, 66u8, 245u8),   // titleBg
+    rgba(242u8, 245u8, 250u8, 255u8),// textColor
+    rgba(168u8, 180u8, 204u8, 255u8),// mutedText
+    rgba(241u8, 196u8, 15u8, 255u8), // accent
+    rgba(24u8, 20u8, 12u8, 255u8),   // accentText
+    rgba(46u8, 62u8, 94u8, 255u8),   // buttonBg
+    rgba(64u8, 88u8, 134u8, 255u8),  // buttonHover
+    rgba(88u8, 122u8, 182u8, 255u8), // buttonActive
+    rgba(130u8, 158u8, 210u8, 255u8),// buttonBorder
+    rgba(16u8, 20u8, 32u8, 242u8),   // inputBg
+    rgba(90u8, 108u8, 142u8, 255u8), // inputBorder
+    rgba(241u8, 196u8, 15u8, 255u8), // inputFocusBorder
+    rgba(18u8, 22u8, 34u8, 235u8),   // trackBg
+    rgba(28u8, 34u8, 50u8, 235u8),   // slotBg
+    rgba(52u8, 66u8, 96u8, 245u8),   // slotHover
+    rgba(241u8, 196u8, 15u8, 255u8), // slotSelected
+    rgba(90u8, 106u8, 138u8, 255u8), // slotBorder
+    rgba(16u8, 19u8, 28u8, 245u8),   // tooltipBg
+    rgba(218u8, 178u8, 72u8, 255u8), // tooltipBorder
+    rgba(8u8, 10u8, 18u8, 178u8),    // backdrop
+    14.0f32,                         // fontSize
+    6.0f32,                          // cornerRadius
+    2.0f32                           // borderWidth
+  )
+
+// v0.1.0 backwards-compatible alias.
+fun uiDefaultTheme(): UiTheme = uiThemeRpg()
+
+// ---- Fluent UiTheme Customization Modifiers -----------------------------------------------
+
+fun UiTheme.withAccent(&this, c: Color): UiTheme =
+  UiTheme(
+    this.panelBg,
+    this.panelBorder,
+    this.titleBg,
+    this.textColor,
+    this.mutedText,
+    c,
+    this.accentText,
+    this.buttonBg,
+    this.buttonHover,
+    this.buttonActive,
+    this.buttonBorder,
+    this.inputBg,
+    this.inputBorder,
+    c,
+    this.trackBg,
+    this.slotBg,
+    this.slotHover,
+    c,
+    this.slotBorder,
+    this.tooltipBg,
+    c,
+    this.backdrop,
+    this.fontSize,
+    this.cornerRadius,
+    this.borderWidth
+  )
+
+fun UiTheme.withPanelBg(&this, c: Color): UiTheme =
+  UiTheme(
+    c,
+    this.panelBorder,
+    this.titleBg,
+    this.textColor,
+    this.mutedText,
+    this.accent,
+    this.accentText,
+    this.buttonBg,
+    this.buttonHover,
+    this.buttonActive,
+    this.buttonBorder,
+    this.inputBg,
+    this.inputBorder,
+    this.inputFocusBorder,
+    this.trackBg,
+    this.slotBg,
+    this.slotHover,
+    this.slotSelected,
+    this.slotBorder,
+    this.tooltipBg,
+    this.tooltipBorder,
+    this.backdrop,
+    this.fontSize,
+    this.cornerRadius,
+    this.borderWidth
+  )
+
+fun UiTheme.withBorder(&this, c: Color): UiTheme =
+  UiTheme(
+    this.panelBg,
+    c,
+    this.titleBg,
+    this.textColor,
+    this.mutedText,
+    this.accent,
+    this.accentText,
+    this.buttonBg,
+    this.buttonHover,
+    this.buttonActive,
+    c,
+    this.inputBg,
+    c,
+    this.inputFocusBorder,
+    this.trackBg,
+    this.slotBg,
+    this.slotHover,
+    this.slotSelected,
+    c,
+    this.tooltipBg,
+    this.tooltipBorder,
+    this.backdrop,
+    this.fontSize,
+    this.cornerRadius,
+    this.borderWidth
+  )
+
+fun UiTheme.withFontSize(&this, px: F32): UiTheme =
+  UiTheme(
+    this.panelBg,
+    this.panelBorder,
+    this.titleBg,
+    this.textColor,
+    this.mutedText,
+    this.accent,
+    this.accentText,
+    this.buttonBg,
+    this.buttonHover,
+    this.buttonActive,
+    this.buttonBorder,
+    this.inputBg,
+    this.inputBorder,
+    this.inputFocusBorder,
+    this.trackBg,
+    this.slotBg,
+    this.slotHover,
+    this.slotSelected,
+    this.slotBorder,
+    this.tooltipBg,
+    this.tooltipBorder,
+    this.backdrop,
+    maxF32(8.0f32, px),
+    this.cornerRadius,
+    this.borderWidth
+  )
+
+fun UiTheme.withCornerRadius(&this, r: F32): UiTheme =
+  UiTheme(
+    this.panelBg,
+    this.panelBorder,
+    this.titleBg,
+    this.textColor,
+    this.mutedText,
+    this.accent,
+    this.accentText,
+    this.buttonBg,
+    this.buttonHover,
+    this.buttonActive,
+    this.buttonBorder,
+    this.inputBg,
+    this.inputBorder,
+    this.inputFocusBorder,
+    this.trackBg,
+    this.slotBg,
+    this.slotHover,
+    this.slotSelected,
+    this.slotBorder,
+    this.tooltipBg,
+    this.tooltipBorder,
+    this.backdrop,
+    this.fontSize,
+    maxF32(0.0f32, r),
+    this.borderWidth
+  )
+
+fun UiTheme.withTextColor(&this, c: Color): UiTheme =
+  UiTheme(
+    this.panelBg,
+    this.panelBorder,
+    this.titleBg,
+    c,
+    this.mutedText,
+    this.accent,
+    this.accentText,
+    this.buttonBg,
+    this.buttonHover,
+    this.buttonActive,
+    this.buttonBorder,
+    this.inputBg,
+    this.inputBorder,
+    this.inputFocusBorder,
+    this.trackBg,
+    this.slotBg,
+    this.slotHover,
+    this.slotSelected,
+    this.slotBorder,
+    this.tooltipBg,
+    this.tooltipBorder,
+    this.backdrop,
+    this.fontSize,
+    this.cornerRadius,
+    this.borderWidth
+  )

@@ -1,5 +1,11 @@
-// clever-gfx Web Host Bridge (Canvas2D + Web Audio + Input Capture + CleverLang WASM/JS ABI)
+// clever-gfx Web Host Bridge v0.2.0
+// (WebGL2 GPU-batched primary renderer + Canvas2D fallback + Web Audio + Manifest Preloader
+//  + INP1 Input Capture + CleverLang WASM/JS Module Loaders)
 // Wire format matches src/cmd.clvr (CGFX v1) and src/input.clvr (INP1) byte-for-byte.
+
+import { WebGL2Renderer } from "./clever_gfx_webgl2.mjs";
+
+export { WebGL2Renderer };
 
 export const CGFX_MAGIC = 0x58464743; // "CGFX" little-endian
 export const CGFX_VERSION = 1;
@@ -56,43 +62,13 @@ export function rgbaU32ToCss(rgba) {
   return `rgba(${r},${g},${b},${a.toFixed(4)})`;
 }
 
-function traceRoundedRect(ctx, x, y, w, h, radius) {
-  const r = Math.max(0, Math.min(radius, w * 0.5, h * 0.5));
-  ctx.beginPath();
-  if (r <= 0.01) {
-    ctx.rect(x, y, w, h);
-    return;
-  }
-  if (typeof ctx.roundRect === "function") {
-    ctx.roundRect(x, y, w, h, r);
-    return;
-  }
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
-}
+// ---- Shared Web Audio Engine (used by both WebGL2Renderer and CleverGfxRenderer) ----------
 
-// ---- Canvas2D + Web Audio Command Buffer Executor -----------------------------------------
-
-export class CleverGfxRenderer {
-  constructor(canvas) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext("2d");
-    this.textures = new Map(); // texId:number -> CanvasImageSource
-    this.sounds = new Map();   // soundId:number -> AudioBuffer
+export class WebAudioEngine {
+  constructor() {
+    this.sounds = new Map();        // soundId:number -> AudioBuffer
     this.activeSources = new Map(); // soundId:number -> AudioBufferSourceNode
     this.audioCtx = null;
-    this.cameraActive = false;
-    this.clipDepth = 0;
-    this.tintCanvas = document.createElement("canvas");
-    this.tintCtx = this.tintCanvas.getContext("2d");
   }
 
   ensureAudioContext() {
@@ -105,22 +81,11 @@ export class CleverGfxRenderer {
     return this.audioCtx;
   }
 
-  registerTexture(texId, imageSource) {
-    this.textures.set(texId >>> 0, imageSource);
-  }
-
-  async loadTexture(texId, url) {
-    const resp = await fetch(url);
-    const blob = await resp.blob();
-    const bmp = await createImageBitmap(blob);
-    this.textures.set(texId >>> 0, bmp);
-    return bmp;
-  }
-
   async loadSound(soundId, url) {
     const actx = this.ensureAudioContext();
     if (!actx) return null;
     const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`clever-gfx: failed to load sound ${url} (${resp.status})`);
     const arr = await resp.arrayBuffer();
     const buf = await actx.decodeAudioData(arr);
     this.sounds.set(soundId >>> 0, buf);
@@ -167,82 +132,205 @@ export class CleverGfxRenderer {
       this.activeSources.delete(soundId >>> 0);
     }
   }
+}
 
-  // Generate crisp procedural 32x32 pixel-art sheets for examples/hud_demo.clvr
+// ---- Shared Procedural Pixel-Art Demo Sprite Generator ------------------------------------
+
+export function createProceduralDemoSpriteMap() {
+  const map = new Map();
+
+  // texId 1: 4-frame Hero knight strip (128x32)
+  const hero = document.createElement("canvas");
+  hero.width = 128;
+  hero.height = 32;
+  const hctx = hero.getContext("2d");
+  for (let f = 0; f < 4; f++) {
+    const ox = f * 32;
+    const bob = f % 2 === 1 ? -1 : 0;
+    hctx.fillStyle = "#4b382a";
+    hctx.fillRect(ox + 10, 26, 4, 6);
+    hctx.fillRect(ox + 18, 26, 4, 6);
+    hctx.fillStyle = "#3498db";
+    hctx.fillRect(ox + 9, 14 + bob, 14, 12);
+    hctx.fillStyle = "#bdc3c7";
+    hctx.fillRect(ox + 10, 15 + bob, 12, 5);
+    hctx.fillStyle = "#ecf0f1";
+    hctx.fillRect(ox + 9, 4 + bob, 14, 10);
+    hctx.fillStyle = "#2c3e50";
+    hctx.fillRect(ox + 13, 8 + bob, 8, 3);
+    hctx.fillStyle = "#e74c3c";
+    hctx.fillRect(ox + 12, 1 + bob, 7, 3);
+    hctx.fillStyle = "#f1c40f";
+    hctx.fillRect(ox + 23, 18 + bob, 3, 4);
+    hctx.fillStyle = "#dfe6e9";
+    hctx.fillRect(ox + 24, 6 + bob, 2, 12);
+  }
+  map.set(1, hero);
+
+  // texId 2: 4-frame Slime King strip (128x32)
+  const slime = document.createElement("canvas");
+  slime.width = 128;
+  slime.height = 32;
+  const sctx = slime.getContext("2d");
+  for (let f = 0; f < 4; f++) {
+    const ox = f * 32;
+    const squash = f === 1 || f === 3 ? 2 : 0;
+    sctx.fillStyle = "#2ecc71";
+    sctx.beginPath();
+    sctx.ellipse(ox + 16, 21 + squash * 0.5, 13 + squash, 10 - squash * 0.5, 0, 0, Math.PI * 2);
+    sctx.fill();
+    sctx.fillStyle = "#f1c40f";
+    sctx.fillRect(ox + 10, 7 + squash, 12, 4);
+    sctx.fillRect(ox + 10, 4 + squash, 3, 3);
+    sctx.fillRect(ox + 15, 3 + squash, 3, 4);
+    sctx.fillRect(ox + 19, 4 + squash, 3, 3);
+    sctx.fillStyle = "#111";
+    sctx.fillRect(ox + 11, 18 + squash, 3, 4);
+    sctx.fillRect(ox + 18, 18 + squash, 3, 4);
+  }
+  map.set(2, slime);
+
+  // texId 3: 32x32 grass/earth tile
+  const tile = document.createElement("canvas");
+  tile.width = 32;
+  tile.height = 32;
+  const tctx = tile.getContext("2d");
+  tctx.fillStyle = "#5c3d28";
+  tctx.fillRect(0, 0, 32, 32);
+  tctx.fillStyle = "#4a301f";
+  tctx.fillRect(4, 14, 6, 6);
+  tctx.fillRect(20, 20, 7, 5);
+  tctx.fillStyle = "#48b058";
+  tctx.fillRect(0, 0, 32, 8);
+  tctx.fillStyle = "#68d070";
+  tctx.fillRect(0, 0, 32, 3);
+  map.set(3, tile);
+
+  return map;
+}
+
+// ---- Manifest Asset Preloader (PNG/WebP images & MP3/OGG Web Audio buffers) ---------------
+
+export async function loadAssetManifest(renderer, manifestOrUrl) {
+  let manifest = manifestOrUrl;
+  if (typeof manifestOrUrl === "string") {
+    const resp = await fetch(manifestOrUrl);
+    if (!resp.ok) throw new Error(`clever-gfx: failed to fetch manifest ${manifestOrUrl} (${resp.status})`);
+    manifest = await resp.json();
+  }
+  if (!manifest || typeof manifest !== "object") {
+    return { texturesLoaded: 0, soundsLoaded: 0 };
+  }
+
+  const baseUrl = typeof manifest.baseUrl === "string" ? manifest.baseUrl : "";
+  const resolveUrl = (u) => (baseUrl && !/^https?:\/\/|^\//.test(u) ? `${baseUrl}${u}` : u);
+
+  const texTasks = [];
+  const sndTasks = [];
+
+  if (Array.isArray(manifest.textures)) {
+    for (const entry of manifest.textures) {
+      texTasks.push(renderer.loadTexture(Number(entry.id), resolveUrl(entry.url), entry));
+    }
+  } else if (manifest.textures && typeof manifest.textures === "object") {
+    for (const [idStr, spec] of Object.entries(manifest.textures)) {
+      const url = typeof spec === "string" ? spec : spec.url;
+      const opts = typeof spec === "object" && spec ? spec : {};
+      texTasks.push(renderer.loadTexture(Number(idStr), resolveUrl(url), opts));
+    }
+  }
+
+  if (Array.isArray(manifest.sounds)) {
+    for (const entry of manifest.sounds) {
+      sndTasks.push(renderer.loadSound(Number(entry.id), resolveUrl(entry.url)));
+    }
+  } else if (manifest.sounds && typeof manifest.sounds === "object") {
+    for (const [idStr, spec] of Object.entries(manifest.sounds)) {
+      const url = typeof spec === "string" ? spec : spec.url;
+      sndTasks.push(renderer.loadSound(Number(idStr), resolveUrl(url)));
+    }
+  }
+
+  await Promise.all([...texTasks, ...sndTasks]);
+  return { texturesLoaded: texTasks.length, soundsLoaded: sndTasks.length };
+}
+
+export const loadManifest = loadAssetManifest;
+
+function traceRoundedRect(ctx, x, y, w, h, radius) {
+  const r = Math.max(0, Math.min(radius, w * 0.5, h * 0.5));
+  ctx.beginPath();
+  if (r <= 0.01) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(x, y, w, h, r);
+    return;
+  }
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ---- Canvas2D + Web Audio Command Buffer Executor (Fallback & Reference) ------------------
+
+export class CleverGfxRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.backendName = "canvas2d";
+    this.ctx = canvas.getContext("2d");
+    this.textures = new Map(); // texId:number -> CanvasImageSource
+    this.audio = new WebAudioEngine();
+    this.cameraActive = false;
+    this.clipDepth = 0;
+  }
+
+  ensureAudioContext() {
+    return this.audio.ensureAudioContext();
+  }
+
+  registerTexture(texId, imageSource) {
+    this.textures.set(texId >>> 0, imageSource);
+  }
+
+  async loadTexture(texId, url) {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`clever-gfx: failed to load texture ${url} (${resp.status})`);
+    const blob = await resp.blob();
+    const bmp = await createImageBitmap(blob);
+    this.textures.set(texId >>> 0, bmp);
+    return bmp;
+  }
+
+  async loadSound(soundId, url) {
+    return this.audio.loadSound(soundId, url);
+  }
+
+  async loadManifest(manifestOrUrl) {
+    return loadAssetManifest(this, manifestOrUrl);
+  }
+
+  playSound(soundId, volume, loopFlag) {
+    this.audio.playSound(soundId, volume, loopFlag);
+  }
+
+  stopSound(soundId) {
+    this.audio.stopSound(soundId);
+  }
+
   registerProceduralDemoSprites() {
-    // texId 1: 4-frame Hero knight strip (128x32)
-    const hero = document.createElement("canvas");
-    hero.width = 128;
-    hero.height = 32;
-    const hctx = hero.getContext("2d");
-    for (let f = 0; f < 4; f++) {
-      const ox = f * 32;
-      const bob = f % 2 === 1 ? -1 : 0;
-      // Boots & legs
-      hctx.fillStyle = "#4b382a";
-      hctx.fillRect(ox + 10, 26, 4, 6);
-      hctx.fillRect(ox + 18, 26, 4, 6);
-      // Tunic & armor
-      hctx.fillStyle = "#3498db";
-      hctx.fillRect(ox + 9, 14 + bob, 14, 12);
-      hctx.fillStyle = "#bdc3c7";
-      hctx.fillRect(ox + 10, 15 + bob, 12, 5);
-      // Knight crest & visor
-      hctx.fillStyle = "#ecf0f1";
-      hctx.fillRect(ox + 9, 4 + bob, 14, 10);
-      hctx.fillStyle = "#2c3e50";
-      hctx.fillRect(ox + 13, 8 + bob, 8, 3);
-      // Plume
-      hctx.fillStyle = "#e74c3c";
-      hctx.fillRect(ox + 12, 1 + bob, 7, 3);
-      // Broadsword
-      hctx.fillStyle = "#f1c40f";
-      hctx.fillRect(ox + 23, 18 + bob, 3, 4);
-      hctx.fillStyle = "#dfe6e9";
-      hctx.fillRect(ox + 24, 6 + bob, 2, 12);
+    const sprites = createProceduralDemoSpriteMap();
+    for (const [id, canvas] of sprites.entries()) {
+      this.registerTexture(id, canvas);
     }
-    this.registerTexture(1, hero);
-
-    // texId 2: 4-frame Slime King strip (128x32)
-    const slime = document.createElement("canvas");
-    slime.width = 128;
-    slime.height = 32;
-    const sctx = slime.getContext("2d");
-    for (let f = 0; f < 4; f++) {
-      const ox = f * 32;
-      const squash = f === 1 || f === 3 ? 2 : 0;
-      sctx.fillStyle = "#2ecc71";
-      sctx.beginPath();
-      sctx.ellipse(ox + 16, 21 + squash * 0.5, 13 + squash, 10 - squash * 0.5, 0, 0, Math.PI * 2);
-      sctx.fill();
-      // Crown
-      sctx.fillStyle = "#f1c40f";
-      sctx.fillRect(ox + 10, 7 + squash, 12, 4);
-      sctx.fillRect(ox + 10, 4 + squash, 3, 3);
-      sctx.fillRect(ox + 15, 3 + squash, 3, 4);
-      sctx.fillRect(ox + 19, 4 + squash, 3, 3);
-      // Eyes
-      sctx.fillStyle = "#111";
-      sctx.fillRect(ox + 11, 18 + squash, 3, 4);
-      sctx.fillRect(ox + 18, 18 + squash, 3, 4);
-    }
-    this.registerTexture(2, slime);
-
-    // texId 3: 32x32 grass/earth tile
-    const tile = document.createElement("canvas");
-    tile.width = 32;
-    tile.height = 32;
-    const tctx = tile.getContext("2d");
-    tctx.fillStyle = "#5c3d28";
-    tctx.fillRect(0, 0, 32, 32);
-    tctx.fillStyle = "#4a301f";
-    tctx.fillRect(4, 14, 6, 6);
-    tctx.fillRect(20, 20, 7, 5);
-    tctx.fillStyle = "#48b058";
-    tctx.fillRect(0, 0, 32, 8);
-    tctx.fillStyle = "#68d070";
-    tctx.fillRect(0, 0, 32, 3);
-    this.registerTexture(3, tile);
   }
 
   execute(bytes) {
@@ -428,7 +516,6 @@ export class CleverGfxRenderer {
           if (img) {
             ctx.drawImage(img, sx, sy, sw, sh, -dw * 0.5, -dh * 0.5, dw, dh);
           } else {
-            // Visible magenta/tinted placeholder when texture is not loaded yet
             ctx.fillStyle = rgbaU32ToCss(tintRgba === 0xffffffff ? 0x9b59b6ff : tintRgba);
             ctx.fillRect(-dw * 0.5, -dh * 0.5, dw, dh);
           }
@@ -474,7 +561,37 @@ export class CleverGfxRenderer {
     }
 
     resetAllTransforms();
-    return { cmdCount, executed, byteLength: bytes.byteLength };
+    return {
+      cmdCount,
+      executed,
+      byteLength: bytes.byteLength,
+      drawCalls: executed,
+      instances: executed,
+      renderer: "canvas2d",
+    };
+  }
+
+  dispose() {
+    this.textures.clear();
+  }
+}
+
+// ---- Auto-Selecting Renderer Factory (`"auto" | "webgl2" | "canvas2d"`) -------------------
+
+export function createRenderer(canvas, options = {}) {
+  const mode = options.renderer || "auto";
+  if (mode === "canvas2d") {
+    return new CleverGfxRenderer(canvas);
+  }
+  if (mode === "webgl2") {
+    return new WebGL2Renderer(canvas, options);
+  }
+  // "auto": prefer GPU-batched WebGL2 with seamless Canvas2D fallback
+  try {
+    return new WebGL2Renderer(canvas, options);
+  } catch (err) {
+    console.warn("clever-gfx: WebGL2 unavailable, falling back to Canvas2D:", err);
+    return new CleverGfxRenderer(canvas);
   }
 }
 
@@ -482,7 +599,7 @@ export class CleverGfxRenderer {
 
 export class InputCapture {
   constructor(canvas) {
-    this.canvas = canvas;
+    this.canvas = null;
     this.keysDown = new Set();
     this.mouseX = 0;
     this.mouseY = 0;
@@ -503,9 +620,10 @@ export class InputCapture {
       if (e.keyCode) this.keysDown.delete(e.keyCode & 0xffff);
     };
     this._onMouseMove = (e) => {
-      const rect = canvas.getBoundingClientRect();
-      this.mouseX = (e.clientX - rect.left) * (canvas.width / Math.max(1, rect.width));
-      this.mouseY = (e.clientY - rect.top) * (canvas.height / Math.max(1, rect.height));
+      if (!this.canvas) return;
+      const rect = this.canvas.getBoundingClientRect();
+      this.mouseX = (e.clientX - rect.left) * (this.canvas.width / Math.max(1, rect.width));
+      this.mouseY = (e.clientY - rect.top) * (this.canvas.height / Math.max(1, rect.height));
     };
     this._onMouseDown = (e) => {
       this._onMouseMove(e);
@@ -523,10 +641,11 @@ export class InputCapture {
       this.wheelY += e.deltaY;
     };
     this._onTouch = (phase) => (e) => {
-      const rect = canvas.getBoundingClientRect();
+      if (!this.canvas) return;
+      const rect = this.canvas.getBoundingClientRect();
       for (const t of e.changedTouches) {
-        const x = (t.clientX - rect.left) * (canvas.width / Math.max(1, rect.width));
-        const y = (t.clientY - rect.top) * (canvas.height / Math.max(1, rect.height));
+        const x = (t.clientX - rect.left) * (this.canvas.width / Math.max(1, rect.width));
+        const y = (t.clientY - rect.top) * (this.canvas.height / Math.max(1, rect.height));
         this.touches.push({ id: t.identifier >>> 0, x, y, phase });
         if (phase === TOUCH_DOWN || phase === TOUCH_MOVE) {
           this.mouseX = x;
@@ -535,19 +654,39 @@ export class InputCapture {
       }
     };
 
+    this._onTouchStart = this._onTouch(TOUCH_DOWN);
+    this._onTouchMove = this._onTouch(TOUCH_MOVE);
+    this._onTouchEnd = this._onTouch(TOUCH_UP);
+    this._onTouchCancel = this._onTouch(TOUCH_CANCEL);
+
     window.addEventListener("keydown", this._onKeyDown);
     window.addEventListener("keyup", this._onKeyUp);
-    canvas.addEventListener("mousemove", this._onMouseMove);
-    canvas.addEventListener("mousedown", this._onMouseDown);
     window.addEventListener("mouseup", this._onMouseUp);
-    canvas.addEventListener("wheel", this._onWheel, { passive: true });
-    canvas.addEventListener("touchstart", this._onTouch(TOUCH_DOWN), { passive: true });
-    canvas.addEventListener("touchmove", this._onTouch(TOUCH_MOVE), { passive: true });
-    canvas.addEventListener("touchend", this._onTouch(TOUCH_UP), { passive: true });
-    canvas.addEventListener("touchcancel", this._onTouch(TOUCH_CANCEL), { passive: true });
+    this.attachCanvas(canvas);
   }
 
-  // Encode current frame input into the binary INP1 format decoded by src/input.clvr
+  attachCanvas(canvas) {
+    if (this.canvas) {
+      this.canvas.removeEventListener("mousemove", this._onMouseMove);
+      this.canvas.removeEventListener("mousedown", this._onMouseDown);
+      this.canvas.removeEventListener("wheel", this._onWheel);
+      this.canvas.removeEventListener("touchstart", this._onTouchStart);
+      this.canvas.removeEventListener("touchmove", this._onTouchMove);
+      this.canvas.removeEventListener("touchend", this._onTouchEnd);
+      this.canvas.removeEventListener("touchcancel", this._onTouchCancel);
+    }
+    this.canvas = canvas;
+    if (canvas) {
+      canvas.addEventListener("mousemove", this._onMouseMove);
+      canvas.addEventListener("mousedown", this._onMouseDown);
+      canvas.addEventListener("wheel", this._onWheel, { passive: true });
+      canvas.addEventListener("touchstart", this._onTouchStart, { passive: true });
+      canvas.addEventListener("touchmove", this._onTouchMove, { passive: true });
+      canvas.addEventListener("touchend", this._onTouchEnd, { passive: true });
+      canvas.addEventListener("touchcancel", this._onTouchCancel, { passive: true });
+    }
+  }
+
   encodeInputPacket() {
     const keys = Array.from(this.keysDown).slice(0, 255);
     const touches = this.touches.slice(0, 255);
@@ -583,7 +722,6 @@ export class InputCapture {
       p += 4;
     }
 
-    // Clear per-frame accumulators
     this.wheelX = 0;
     this.wheelY = 0;
     this.touches.length = 0;
@@ -616,13 +754,15 @@ export async function loadCleverGfxWasm(wasmUrl, imports = {}) {
     return h;
   };
 
+  const renderFn = exp.renderDemoFrame || exp.renderShowcaseFrame;
+
   return {
     backend: "wasm",
     exports: exp,
     allocBytes,
     dropHandle: (h) => exp.clv_drop(h),
     renderDemoFrame(width, height, mouseX, mouseY, mouseDown, dt) {
-      const h = exp.renderDemoFrame(
+      const h = renderFn(
         f32ToU32Bits(width),
         f32ToU32Bits(height),
         f32ToU32Bits(mouseX),
@@ -638,11 +778,12 @@ export async function loadCleverGfxWasm(wasmUrl, imports = {}) {
 export async function loadCleverGfxJs(jsModuleUrl) {
   const mod = await import(jsModuleUrl);
   const inst = mod.instantiate ? mod.instantiate() : mod.default();
+  const renderFn = inst.api.renderDemoFrame || inst.api.renderShowcaseFrame;
   return {
     backend: "js",
     exports: inst.exports,
     renderDemoFrame(width, height, mouseX, mouseY, mouseDown, dt) {
-      return inst.api.renderDemoFrame(width, height, mouseX, mouseY, Boolean(mouseDown), dt);
+      return renderFn(width, height, mouseX, mouseY, Boolean(mouseDown), dt);
     },
   };
 }

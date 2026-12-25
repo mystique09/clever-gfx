@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>clever-gfx · Pure CleverLang 2D Game Renderer &amp; HUD</title>
+  <title>clever-gfx v0.2.0 · Pure CleverLang 2D Game Renderer &amp; UI</title>
   <style>
     :root {
       color-scheme: dark;
@@ -12,6 +12,7 @@
       --border: #2f3b59;
       --text: #e8edf7;
       --muted: #9aa7c2;
+      --accent: #3898ff;
       --gold: #f1c40f;
     }
     * { box-sizing: border-box; }
@@ -31,8 +32,10 @@
     header {
       width: min(960px, 100%);
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 10px;
       padding: 10px 14px;
       background: var(--panel);
       border: 1px solid var(--border);
@@ -40,10 +43,40 @@
       font-size: 13px;
     }
     header strong { color: var(--gold); }
-    #stats { color: var(--muted); font-family: ui-monospace, monospace; }
-    canvas {
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .toggle-group {
+      display: inline-flex;
+      background: #0d111c;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .toggle-group button {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .toggle-group button.active {
+      background: var(--accent);
+      color: #ffffff;
+    }
+    #stats { color: var(--muted); font-family: ui-monospace, monospace; font-size: 12px; }
+    #stage-wrap {
       width: min(960px, 100%);
       aspect-ratio: 16 / 9;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
       border: 2px solid var(--border);
       border-radius: 10px;
       background: #141c30;
@@ -71,52 +104,96 @@
 </head>
 <body>
   <header>
-    <div><strong>clever-gfx</strong> · CGFX v1 Binary Command-Buffer Host</div>
-    <div id="stats">Loading backend…</div>
+    <div><strong>clever-gfx v0.2</strong> · CGFX v1 GPU-Batched WebGL2 &amp; Canvas2D Host</div>
+    <div class="controls">
+      <div class="toggle-group" role="group" aria-label="Renderer backend">
+        <button id="btn-webgl2" class="active" type="button">WebGL2</button>
+        <button id="btn-canvas2d" type="button">Canvas2D</button>
+      </div>
+      <div id="stats">Loading backend…</div>
+    </div>
   </header>
-  <canvas id="stage" width="960" height="540"></canvas>
+  <div id="stage-wrap">
+    <canvas id="stage" width="960" height="540"></canvas>
+  </div>
   <div id="notice">
-    Hover hotbar slots to inspect clamped tooltips, or click <strong>CAST HEAL</strong> to emit a
-    <code>CMD_AUDIO_PLAY</code> cue through Web Audio. Build the target into <code>web/</code> with
-    <code>clever wasm examples/hud_demo.clvr -o web/hud_demo.wasm</code> or
-    <code>clever js examples/hud_demo.clvr -o web/hud_demo.mjs</code>.
+    Switch live between GPU-batched <strong>WebGL2</strong> and <strong>Canvas2D</strong> above.
+    Compile either demo into <code>web/</code> with
+    <code>clever js examples/hud_demo.clvr -o web/hud_demo.mjs</code> or
+    <code>clever js examples/showcase_demo.clvr -o web/showcase_demo.mjs</code>
+    (or <code>clever wasm ...</code>).
   </div>
 
   <script type="module">
     import {
-      CleverGfxRenderer,
+      createRenderer,
       InputCapture,
       MOUSE_BIT_LEFT,
       loadCleverGfxWasm,
       loadCleverGfxJs,
     } from "./clever_gfx_bridge.mjs";
 
-    const canvas = document.getElementById("stage");
+    const stageWrap = document.getElementById("stage-wrap");
     const statsEl = document.getElementById("stats");
-    const renderer = new CleverGfxRenderer(canvas);
-    renderer.registerProceduralDemoSprites();
+    const btnWebgl2 = document.getElementById("btn-webgl2");
+    const btnCanvas2d = document.getElementById("btn-canvas2d");
+
+    let canvas = document.getElementById("stage");
+    let renderer = null;
     const input = new InputCapture(canvas);
 
-    canvas.addEventListener("pointerdown", () => renderer.ensureAudioContext(), { once: true });
+    function mountRenderer(mode) {
+      if (renderer) {
+        renderer.dispose();
+        const nextCanvas = document.createElement("canvas");
+        nextCanvas.id = "stage";
+        nextCanvas.width = 960;
+        nextCanvas.height = 540;
+        stageWrap.replaceChildren(nextCanvas);
+        canvas = nextCanvas;
+        input.attachCanvas(canvas);
+      }
+      renderer = createRenderer(canvas, { renderer: mode });
+      renderer.registerProceduralDemoSprites();
+      canvas.addEventListener("pointerdown", () => renderer.ensureAudioContext(), { once: true });
+
+      const active = renderer.backendName;
+      btnWebgl2.classList.toggle("active", active === "webgl2");
+      btnCanvas2d.classList.toggle("active", active === "canvas2d");
+    }
+
+    mountRenderer("auto");
+
+    btnWebgl2.addEventListener("click", () => {
+      if (renderer && renderer.backendName !== "webgl2") {
+        mountRenderer("auto");
+      }
+    });
+    btnCanvas2d.addEventListener("click", () => {
+      if (renderer && renderer.backendName !== "canvas2d") {
+        mountRenderer("canvas2d");
+      }
+    });
 
     async function loadModule() {
-      try {
-        return await loadCleverGfxWasm("./hud_demo.wasm");
-      } catch (_) {
+      const candidates = [
+        () => loadCleverGfxWasm("./hud_demo.wasm"),
+        () => loadCleverGfxJs("./hud_demo.mjs"),
+        () => loadCleverGfxWasm("./showcase_demo.wasm"),
+        () => loadCleverGfxJs("./showcase_demo.mjs"),
+      ];
+      for (const loader of candidates) {
         try {
-          return await loadCleverGfxJs("./hud_demo.mjs");
-        } catch (err) {
-          statsEl.textContent = "No compiled hud_demo.wasm or hud_demo.mjs found in web/";
-          console.warn(err);
-          return null;
-        }
+          return await loader();
+        } catch (_) {}
       }
+      statsEl.textContent = "No compiled demo (.wasm or .mjs) found in web/";
+      return null;
     }
 
     const mod = await loadModule();
     if (mod) {
-      let start = performance.now();
-      let last = start;
+      const start = performance.now();
       let frames = 0;
       let fps = 0;
       let fpsTimer = start;
@@ -139,9 +216,10 @@
           fps = Math.round((frames * 1000) / (now - fpsTimer));
           frames = 0;
           fpsTimer = now;
-          statsEl.textContent = `[${mod.backend.toUpperCase()}] ${fps} FPS · ${info.cmdCount} cmds · ${info.byteLength} B/frame`;
+          statsEl.textContent =
+            `[${mod.backend.toUpperCase()} / ${info.renderer.toUpperCase()}] ` +
+            `${fps} FPS · ${info.cmdCount} cmds · ${info.drawCalls} draw calls · ${info.byteLength} B`;
         }
-        last = now;
         requestAnimationFrame(tick);
       }
       requestAnimationFrame(tick);

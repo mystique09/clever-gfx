@@ -1,48 +1,945 @@
 package clever_gfx
 
+import std.strings.fromUtf8Lossy
 import std.strings.stringBuilder
 
-// Immediate-mode 2D game UI (`UiContext`) emitting directly to `DrawList`.
-// Designed for RPG / 2D MMO HUDs: panels, labels, HP/MP/XP/boss bars, buttons,
-// inventory/hotbar slot grids, and viewport-clamped tooltips.
+// Immediate-mode 2D UI (v0.2.0 `Ui` stateful context + themed widgets on `Frame`,
+// plus 100% backwards-compatible v0.1.0 `UiContext` / `DrawList` helpers).
 
-@derive(Eq)
-data UiTheme(
-  val panelBg: Color,
-  val panelBorder: Color,
-  val titleBg: Color,
-  val textColor: Color,
-  val mutedText: Color,
-  val buttonBg: Color,
-  val buttonHover: Color,
-  val buttonActive: Color,
-  val buttonBorder: Color,
-  val slotBg: Color,
-  val slotHover: Color,
-  val slotSelected: Color,
-  val slotBorder: Color,
-  val tooltipBg: Color,
-  val tooltipBorder: Color
+// ---- Internal UTF-8 & state helpers -------------------------------------------------------
+
+private fun appendCodepointUtf8(out: &mut Buf<U8>, cp: U32) {
+  // Ignore control characters (ASCII < 32 and DEL 127) and UTF-16 surrogates.
+  if (cp < 32u32 || cp == 127u32) { return }
+  if (cp >= 0xD800u32 && cp <= 0xDFFFu32) { return }
+  if (cp > 0x10FFFFu32) { return }
+
+  if (cp < 0x80u32) {
+    out.push(cp.truncU8())
+  } else if (cp < 0x800u32) {
+    out.push((0xC0u32 | (cp >> 6)).truncU8())
+    out.push((0x80u32 | (cp & 0x3Fu32)).truncU8())
+  } else if (cp < 0x10000u32) {
+    out.push((0xE0u32 | (cp >> 12)).truncU8())
+    out.push((0x80u32 | ((cp >> 6) & 0x3Fu32)).truncU8())
+    out.push((0x80u32 | (cp & 0x3Fu32)).truncU8())
+  } else {
+    out.push((0xF0u32 | (cp >> 18)).truncU8())
+    out.push((0x80u32 | ((cp >> 12) & 0x3Fu32)).truncU8())
+    out.push((0x80u32 | ((cp >> 6) & 0x3Fu32)).truncU8())
+    out.push((0x80u32 | (cp & 0x3Fu32)).truncU8())
+  }
+}
+
+private fun popLastUtf8Char(s: &String): String {
+  val b = s.utf8
+  if (b.len == 0u64) { return "" }
+  var end = b.len - 1u64
+  while (end > 0u64 && (b[end] & 0xC0u8) == 0x80u8) decreases (end) {
+    end = end - 1u64
+  }
+  fromUtf8Lossy(copySliceBytes(b, 0u64, end))
+}
+
+private fun appendTextChars(base: &String, chars: &Buf<U32>): String {
+  if (chars.len == 0u64) { return base.share() }
+  val src = base.utf8
+  var out = Bytes.withCapacity(src.len + chars.len * 4u64)
+  out.append(src)
+  for (i in 0u64 until chars.len) {
+    appendCodepointUtf8(out, chars[i])
+  }
+  fromUtf8Lossy(out)
+}
+
+private fun cloneInputState(src: &InputState): InputState {
+  var k = Buf<U16>()
+  for (i in 0u64 until src.keysDown.len) {
+    k.push(src.keysDown[i])
+  }
+  var pk = Buf<U16>()
+  for (i in 0u64 until src.prevKeysDown.len) {
+    pk.push(src.prevKeysDown[i])
+  }
+  var ts = Buf<TouchPoint>()
+  for (i in 0u64 until src.touches.len) {
+    val t = src.touches[i]
+    ts.push(TouchPoint(t.id, t.x, t.y, t.phase))
+  }
+  var tq = Buf<U32>()
+  for (i in 0u64 until src.textQueue.len) {
+    tq.push(src.textQueue[i])
+  }
+  InputState(
+    k,
+    pk,
+    src.mouseX,
+    src.mouseY,
+    src.prevMouseX,
+    src.prevMouseY,
+    src.mouseButtons,
+    src.prevMouseButtons,
+    src.wheelX,
+    src.wheelY,
+    ts,
+    tq
+  )
+}
+
+// ---- v0.2.0 Stateful Immediate-Mode UI Context (`Ui`) -------------------------------------
+
+data Ui(
+  val theme: UiTheme,
+  val input: InputState,
+  val viewport: Rect,
+  val focusedId: U32,
+  val activeId: U32,
+  val cursorBlinkOn: Bool
 )
 
-fun uiDefaultTheme(): UiTheme =
-  UiTheme(
-    rgba(22u8, 26u8, 38u8, 232u8),
-    rgba(96u8, 114u8, 148u8, 255u8),
-    rgba(36u8, 44u8, 66u8, 245u8),
-    rgba(242u8, 245u8, 250u8, 255u8),
-    rgba(168u8, 180u8, 204u8, 255u8),
-    rgba(46u8, 62u8, 94u8, 255u8),
-    rgba(64u8, 88u8, 134u8, 255u8),
-    rgba(88u8, 122u8, 182u8, 255u8),
-    rgba(130u8, 158u8, 210u8, 255u8),
-    rgba(28u8, 34u8, 50u8, 235u8),
-    rgba(52u8, 66u8, 96u8, 245u8),
-    rgba(241u8, 196u8, 15u8, 255u8),
-    rgba(90u8, 106u8, 138u8, 255u8),
-    rgba(16u8, 19u8, 28u8, 245u8),
-    rgba(218u8, 178u8, 72u8, 255u8)
+fun uiNew(viewport: Rect, input: InputState): Ui =
+  Ui(uiThemeDark(), input, viewport, 0u32, 0u32, true)
+
+fun uiWithTheme(viewport: Rect, input: InputState, theme: UiTheme): Ui =
+  Ui(theme, input, viewport, 0u32, 0u32, true)
+
+fun Ui.withTheme(&this, theme: UiTheme): Ui =
+  Ui(theme, cloneInputState(this.input), this.viewport, this.focusedId, this.activeId, this.cursorBlinkOn)
+
+fun Ui.withFocus(&this, focusedId: U32, activeId: U32): Ui =
+  Ui(this.theme, cloneInputState(this.input), this.viewport, focusedId, activeId, this.cursorBlinkOn)
+
+fun Ui.withCursorBlink(&this, visible: Bool): Ui =
+  Ui(this.theme, cloneInputState(this.input), this.viewport, this.focusedId, this.activeId, visible)
+
+// Carry theme, focus, and active widget IDs into the next frame with fresh input & viewport.
+fun Ui.beginFrame(&this, nextInput: InputState, viewport: Rect, blinkOn: Bool): Ui =
+  Ui(this.theme, nextInput, viewport, this.focusedId, this.activeId, blinkOn)
+
+fun Ui.setFocused(&mut this, id: U32) {
+  val th = this.theme
+  val inp = this.input.share()
+  val vp = this.viewport
+  val act = this.activeId
+  val blk = this.cursorBlinkOn
+  this = Ui(th, inp, vp, id, act, blk)
+}
+
+fun Ui.clearFocus(&mut this) {
+  this.setFocused(0u32)
+}
+
+fun Ui.isFocused(&this, id: U32): Bool = id != 0u32 && this.focusedId == id
+
+fun Ui.setActive(&mut this, id: U32) {
+  val th = this.theme
+  val inp = this.input.share()
+  val vp = this.viewport
+  val foc = this.focusedId
+  val blk = this.cursorBlinkOn
+  this = Ui(th, inp, vp, foc, id, blk)
+}
+
+fun Ui.clearActive(&mut this) {
+  this.setActive(0u32)
+}
+
+fun Ui.isActive(&this, id: U32): Bool = id != 0u32 && this.activeId == id
+
+// ---- LabelStyle & Labels ------------------------------------------------------------------
+
+data LabelStyle(
+  val fontSize: F32,
+  val align: U8,
+  val color: Color,
+  val zLayer: I32
+)
+
+impl Eq for LabelStyle {
+  fun eq(&this, other: &LabelStyle): Bool =
+    this.fontSize.toBits() == other.fontSize.toBits() &&
+      this.align == other.align &&
+      this.color == other.color &&
+      this.zLayer == other.zLayer
+}
+
+fun labelStyle(theme: &UiTheme): LabelStyle =
+  LabelStyle(theme.fontSize, ALIGN_LEFT, theme.textColor, 0i32)
+
+fun labelStyleMuted(theme: &UiTheme): LabelStyle =
+  LabelStyle(maxF32(10.0f32, theme.fontSize - 2.0f32), ALIGN_LEFT, theme.mutedText, 0i32)
+
+fun labelStyleHeading(theme: &UiTheme): LabelStyle =
+  LabelStyle(theme.fontSize + 4.0f32, ALIGN_LEFT, theme.textColor, 0i32)
+
+fun LabelStyle.size(&this, px: F32): LabelStyle =
+  LabelStyle(px, this.align, this.color, this.zLayer)
+
+fun LabelStyle.align(&this, a: U8): LabelStyle =
+  LabelStyle(this.fontSize, a, this.color, this.zLayer)
+
+fun LabelStyle.color(&this, c: Color): LabelStyle =
+  LabelStyle(this.fontSize, this.align, c, this.zLayer)
+
+fun LabelStyle.layer(&this, z: I32): LabelStyle =
+  LabelStyle(this.fontSize, this.align, this.color, z)
+
+fun Ui.label(&this, frame: &mut Frame, x: F32, y: F32, text: &String) {
+  frame
+    .text(text)
+    .at(x, y)
+    .size(this.theme.fontSize)
+    .align(ALIGN_LEFT)
+    .color(this.theme.textColor)
+    .draw(frame)
+}
+
+fun Ui.labelStyled(&this, frame: &mut Frame, x: F32, y: F32, text: &String, style: LabelStyle) {
+  frame
+    .text(text)
+    .at(x, y)
+    .size(style.fontSize)
+    .align(style.align)
+    .color(style.color)
+    .layer(style.zLayer)
+    .draw(frame)
+}
+
+// ---- Panel --------------------------------------------------------------------------------
+
+fun Ui.panel(&this, frame: &mut Frame, bounds: Rect, title: &String) {
+  val radius = this.theme.cornerRadius
+  frame.rect(bounds).fill(this.theme.panelBg).radius(radius).draw(frame)
+  if (title.utf8.len > 0u64) {
+    val barH = minF32(maxF32(28.0f32, this.theme.fontSize + 14.0f32), bounds.h)
+    frame
+      .rect(Rect(bounds.x, bounds.y, bounds.w, barH))
+      .fill(this.theme.titleBg)
+      .radius(radius)
+      .draw(frame)
+    frame
+      .text(title)
+      .at(bounds.x + 12.0f32, bounds.y + barH * 0.5f32 + this.theme.fontSize * 0.35f32)
+      .size(this.theme.fontSize)
+      .align(ALIGN_LEFT)
+      .color(this.theme.textColor)
+      .draw(frame)
+  }
+  frame
+    .rect(bounds)
+    .stroke(this.theme.borderWidth, this.theme.panelBorder)
+    .radius(radius)
+    .draw(frame)
+}
+
+fun Ui.panelContentRect(&this, bounds: Rect, hasTitle: Bool): Rect {
+  val topPad = if (hasTitle) { maxF32(28.0f32, this.theme.fontSize + 14.0f32) + 8.0f32 } else { 10.0f32 }
+  val sidePad = 12.0f32
+  val nw = maxF32(0.0f32, bounds.w - sidePad * 2.0f32)
+  val nh = maxF32(0.0f32, bounds.h - topPad - 10.0f32)
+  Rect(bounds.x + sidePad, bounds.y + topPad, nw, nh)
+}
+
+// ---- ProgressBar (direct + fluent `.fillColor(...)` builder) ------------------------------
+
+data ProgressBarDraw(
+  val bounds: Rect,
+  val value: F32,
+  val maxValue: F32,
+  val label: String,
+  val barFillColor: Color,
+  val barBgColor: Color,
+  val barBorderColor: Color,
+  val labelColor: Color,
+  val zLayer: I32
+)
+
+impl Eq for ProgressBarDraw {
+  fun eq(&this, other: &ProgressBarDraw): Bool =
+    this.bounds == other.bounds &&
+      this.value.toBits() == other.value.toBits() &&
+      this.maxValue.toBits() == other.maxValue.toBits() &&
+      this.label == other.label &&
+      this.barFillColor == other.barFillColor &&
+      this.barBgColor == other.barBgColor &&
+      this.barBorderColor == other.barBorderColor &&
+      this.labelColor == other.labelColor &&
+      this.zLayer == other.zLayer
+}
+
+fun Ui.progressBarBuilder(
+  &this,
+  bounds: Rect,
+  value: F32,
+  maxValue: F32,
+  label: &String
+): ProgressBarDraw =
+  ProgressBarDraw(
+    bounds,
+    value,
+    maxValue,
+    label.share(),
+    this.theme.accent,
+    this.theme.trackBg,
+    this.theme.panelBorder,
+    colorWhite(),
+    0i32
   )
+
+fun ProgressBarDraw.fillColor(&this, c: Color): ProgressBarDraw =
+  ProgressBarDraw(
+    this.bounds,
+    this.value,
+    this.maxValue,
+    this.label.share(),
+    c,
+    this.barBgColor,
+    this.barBorderColor,
+    this.labelColor,
+    this.zLayer
+  )
+
+fun ProgressBarDraw.bgColor(&this, c: Color): ProgressBarDraw =
+  ProgressBarDraw(
+    this.bounds,
+    this.value,
+    this.maxValue,
+    this.label.share(),
+    this.barFillColor,
+    c,
+    this.barBorderColor,
+    this.labelColor,
+    this.zLayer
+  )
+
+fun ProgressBarDraw.borderColor(&this, c: Color): ProgressBarDraw =
+  ProgressBarDraw(
+    this.bounds,
+    this.value,
+    this.maxValue,
+    this.label.share(),
+    this.barFillColor,
+    this.barBgColor,
+    c,
+    this.labelColor,
+    this.zLayer
+  )
+
+fun ProgressBarDraw.textColor(&this, c: Color): ProgressBarDraw =
+  ProgressBarDraw(
+    this.bounds,
+    this.value,
+    this.maxValue,
+    this.label.share(),
+    this.barFillColor,
+    this.barBgColor,
+    this.barBorderColor,
+    c,
+    this.zLayer
+  )
+
+fun ProgressBarDraw.layer(&this, z: I32): ProgressBarDraw =
+  ProgressBarDraw(
+    this.bounds,
+    this.value,
+    this.maxValue,
+    this.label.share(),
+    this.barFillColor,
+    this.barBgColor,
+    this.barBorderColor,
+    this.labelColor,
+    z
+  )
+
+fun ProgressBarDraw.draw(&this, frame: &mut Frame) {
+  val ratio = if (this.maxValue <= 0.0f32) {
+    0.0f32
+  } else {
+    clampF32(this.value / this.maxValue, 0.0f32, 1.0f32)
+  }
+  val radius = minF32(4.0f32, this.bounds.h * 0.25f32)
+  frame.rect(this.bounds).fill(this.barBgColor).radius(radius).layer(this.zLayer).draw(frame)
+
+  val inner = this.bounds.inset(2.0f32)
+  val fillW = inner.w * ratio
+  if (fillW > 0.5f32 && inner.h > 0.5f32) {
+    frame
+      .rect(Rect(inner.x, inner.y, fillW, inner.h))
+      .fill(this.barFillColor)
+      .radius(maxF32(0.0f32, radius - 1.0f32))
+      .layer(this.zLayer)
+      .draw(frame)
+  }
+  frame
+    .rect(this.bounds)
+    .stroke(1.5f32, this.barBorderColor)
+    .radius(radius)
+    .layer(this.zLayer)
+    .draw(frame)
+
+  if (this.label.utf8.len > 0u64) {
+    val fs = clampF32(this.bounds.h * 0.58f32, 10.0f32, 18.0f32)
+    val cx = this.bounds.x + this.bounds.w * 0.5f32
+    val cy = this.bounds.y + this.bounds.h * 0.5f32 + fs * 0.35f32
+    frame
+      .text(this.label)
+      .at(cx, cy)
+      .size(fs)
+      .align(ALIGN_CENTER)
+      .color(this.labelColor)
+      .layer(this.zLayer)
+      .draw(frame)
+  }
+}
+
+fun Ui.progressBar(
+  &this,
+  frame: &mut Frame,
+  bounds: Rect,
+  value: F32,
+  maxValue: F32,
+  label: &String
+) {
+  this.progressBarBuilder(bounds, value, maxValue, label).draw(frame)
+}
+
+fun Ui.progressBarColored(
+  &this,
+  frame: &mut Frame,
+  bounds: Rect,
+  value: F32,
+  maxValue: F32,
+  fillColor: Color,
+  label: &String
+) {
+  this.progressBarBuilder(bounds, value, maxValue, label).fillColor(fillColor).draw(frame)
+}
+
+// ---- Button -------------------------------------------------------------------------------
+
+fun Ui.button(
+  &mut this,
+  frame: &mut Frame,
+  id: U32,
+  bounds: Rect,
+  label: &String
+): Bool {
+  val hovered = bounds.containsPoint(this.input.mousePos())
+  val justPressed = this.input.isMouseJustPressed(MOUSE_LEFT)
+  val mouseDown = this.input.isMouseDown(MOUSE_LEFT)
+
+  if (hovered && justPressed) {
+    this.setActive(id)
+  } else if (!mouseDown && this.isActive(id)) {
+    this.clearActive()
+  }
+
+  val pressed = (hovered || this.isActive(id)) && mouseDown
+  val clicked = hovered && justPressed
+
+  val bg = if (pressed) {
+    this.theme.buttonActive
+  } else if (hovered) {
+    this.theme.buttonHover
+  } else {
+    this.theme.buttonBg
+  }
+  val border = if (hovered || this.isActive(id)) {
+    this.theme.accent
+  } else {
+    this.theme.buttonBorder
+  }
+  val radius = maxF32(0.0f32, this.theme.cornerRadius - 1.0f32)
+
+  frame
+    .rect(bounds)
+    .fill(bg)
+    .stroke(this.theme.borderWidth, border)
+    .radius(radius)
+    .draw(frame)
+
+  if (label.utf8.len > 0u64) {
+    val fs = clampF32(minF32(this.theme.fontSize, bounds.h * 0.5f32), 11.0f32, 18.0f32)
+    val cx = bounds.x + bounds.w * 0.5f32
+    val cy = bounds.y + bounds.h * 0.5f32 + fs * 0.35f32
+    val txtCol = if (pressed) { this.theme.accentText } else { this.theme.textColor }
+    frame.text(label).at(cx, cy).size(fs).align(ALIGN_CENTER).color(txtCol).draw(frame)
+  }
+
+  clicked
+}
+
+// ---- Checkbox -----------------------------------------------------------------------------
+
+fun Ui.checkbox(
+  &mut this,
+  frame: &mut Frame,
+  id: U32,
+  x: F32,
+  y: F32,
+  label: &String,
+  checked: Bool
+): Bool {
+  val boxSize = maxF32(18.0f32, this.theme.fontSize + 4.0f32)
+  val estLabelW = label.utf8.len.toF32() * (this.theme.fontSize * 0.58f32)
+  val hitRect = Rect(x, y, boxSize + (if (estLabelW > 0.0f32) { 8.0f32 + estLabelW } else { 0.0f32 }), boxSize)
+  val hovered = hitRect.containsPoint(this.input.mousePos())
+  val justPressed = this.input.isMouseJustPressed(MOUSE_LEFT)
+  val toggled = hovered && justPressed
+
+  if (toggled) {
+    this.setActive(id)
+  } else if (!this.input.isMouseDown(MOUSE_LEFT) && this.isActive(id)) {
+    this.clearActive()
+  }
+
+  val nextChecked = if (toggled) { !checked } else { checked }
+  val boxRect = Rect(x, y, boxSize, boxSize)
+  val fillCol = if (nextChecked) { this.theme.accent } else { this.theme.inputBg }
+  val borderCol = if (hovered || nextChecked) { this.theme.accent } else { this.theme.inputBorder }
+
+  frame.rect(boxRect).fill(fillCol).stroke(1.5f32, borderCol).radius(4.0f32).draw(frame)
+
+  if (nextChecked) {
+    val p1 = Vec2(x + boxSize * 0.22f32, y + boxSize * 0.52f32)
+    val p2 = Vec2(x + boxSize * 0.44f32, y + boxSize * 0.76f32)
+    val p3 = Vec2(x + boxSize * 0.78f32, y + boxSize * 0.26f32)
+    frame.line(p1, p2).thickness(2.2f32).color(this.theme.accentText).draw(frame)
+    frame.line(p2, p3).thickness(2.2f32).color(this.theme.accentText).draw(frame)
+  }
+
+  if (label.utf8.len > 0u64) {
+    frame
+      .text(label)
+      .at(x + boxSize + 8.0f32, y + boxSize * 0.5f32 + this.theme.fontSize * 0.35f32)
+      .size(this.theme.fontSize)
+      .align(ALIGN_LEFT)
+      .color(this.theme.textColor)
+      .draw(frame)
+  }
+
+  nextChecked
+}
+
+// ---- Slider -------------------------------------------------------------------------------
+
+fun Ui.slider(
+  &mut this,
+  frame: &mut Frame,
+  id: U32,
+  bounds: Rect,
+  value: F32,
+  minVal: F32,
+  maxVal: F32
+): F32 {
+  val lo = minF32(minVal, maxVal)
+  val hi = maxF32(minVal, maxVal)
+  val span = hi - lo
+
+  val mpos = this.input.mousePos()
+  val hovered = bounds.containsPoint(mpos)
+  val justPressed = this.input.isMouseJustPressed(MOUSE_LEFT)
+  val mouseDown = this.input.isMouseDown(MOUSE_LEFT)
+
+  if (hovered && justPressed) {
+    this.setActive(id)
+  } else if (!mouseDown && this.isActive(id)) {
+    this.clearActive()
+  }
+
+  val dragging = this.isActive(id) && mouseDown
+  var nextVal = clampF32(value, lo, hi)
+  if ((dragging || (hovered && justPressed)) && bounds.w > 0.0001f32 && span > 0.0f32) {
+    val t = clampF32((mpos.x - bounds.x) / bounds.w, 0.0f32, 1.0f32)
+    nextVal = lerpF32(lo, hi, t)
+  }
+  nextVal = clampF32(nextVal, lo, hi)
+
+  val norm = if (span <= 0.000001f32) {
+    0.0f32
+  } else {
+    clampF32((nextVal - lo) / span, 0.0f32, 1.0f32)
+  }
+
+  val trackH = clampF32(bounds.h * 0.32f32, 4.0f32, 10.0f32)
+  val trackY = bounds.y + (bounds.h - trackH) * 0.5f32
+  val trackR = trackH * 0.5f32
+
+  frame
+    .rect(Rect(bounds.x, trackY, bounds.w, trackH))
+    .fill(this.theme.trackBg)
+    .stroke(1.0f32, this.theme.inputBorder)
+    .radius(trackR)
+    .draw(frame)
+
+  val fillW = bounds.w * norm
+  if (fillW > 0.5f32) {
+    frame
+      .rect(Rect(bounds.x, trackY, fillW, trackH))
+      .fill(this.theme.accent)
+      .radius(trackR)
+      .draw(frame)
+  }
+
+  val thumbR = clampF32(bounds.h * 0.42f32, 6.0f32, 12.0f32)
+  val thumbX = bounds.x + fillW
+  val thumbY = bounds.y + bounds.h * 0.5f32
+  val outerCol = if (dragging || hovered) { colorWhite() } else { this.theme.accent }
+  frame.circle(thumbX, thumbY, thumbR + 1.5f32).fill(outerCol).draw(frame)
+  frame.circle(thumbX, thumbY, thumbR).fill(this.theme.accent).draw(frame)
+
+  nextVal
+}
+
+// ---- TextInput ----------------------------------------------------------------------------
+
+data TextInputResult(
+  val text: String,
+  val submitted: Bool,
+  val focused: Bool
+)
+
+impl Eq for TextInputResult {
+  fun eq(&this, other: &TextInputResult): Bool =
+    this.text == other.text &&
+      this.submitted == other.submitted &&
+      this.focused == other.focused
+}
+
+fun Ui.textInput(
+  &mut this,
+  frame: &mut Frame,
+  id: U32,
+  bounds: Rect,
+  text: &String,
+  placeholder: &String
+): TextInputResult {
+  val hovered = bounds.containsPoint(this.input.mousePos())
+  val justPressed = this.input.isMouseJustPressed(MOUSE_LEFT)
+
+  if (justPressed) {
+    if (hovered) {
+      this.setFocused(id)
+    } else if (this.isFocused(id)) {
+      this.clearFocus()
+    }
+  }
+
+  var curText = text.share()
+  var submitted = false
+
+  if (this.isFocused(id)) {
+    if (this.input.isKeyJustPressed(KEY_ESCAPE)) {
+      this.clearFocus()
+    } else {
+      if (this.input.textQueue.len > 0u64) {
+        curText = appendTextChars(curText, this.input.textQueue)
+      }
+      if (this.input.isKeyJustPressed(KEY_BACKSPACE)) {
+        curText = popLastUtf8Char(curText)
+      }
+      if (this.input.isKeyJustPressed(KEY_ENTER)) {
+        submitted = true
+      }
+    }
+  }
+
+  val focused = this.isFocused(id)
+  val borderCol = if (focused) {
+    this.theme.inputFocusBorder
+  } else if (hovered) {
+    this.theme.buttonBorder
+  } else {
+    this.theme.inputBorder
+  }
+  val borderW = if (focused) { 2.0f32 } else { 1.5f32 }
+
+  frame
+    .rect(bounds)
+    .fill(this.theme.inputBg)
+    .stroke(borderW, borderCol)
+    .radius(maxF32(0.0f32, this.theme.cornerRadius - 1.0f32))
+    .draw(frame)
+
+  val inner = bounds.inset(4.0f32)
+  frame.pushClip(inner)
+
+  val fs = clampF32(minF32(this.theme.fontSize, bounds.h * 0.52f32), 11.0f32, 18.0f32)
+  val textX = bounds.x + 10.0f32
+  val textY = bounds.y + bounds.h * 0.5f32 + fs * 0.35f32
+
+  if (curText.utf8.len > 0u64) {
+    frame.text(curText).at(textX, textY).size(fs).align(ALIGN_LEFT).color(this.theme.textColor).draw(frame)
+  } else if (placeholder.utf8.len > 0u64) {
+    frame.text(placeholder).at(textX, textY).size(fs).align(ALIGN_LEFT).color(this.theme.mutedText).draw(frame)
+  }
+
+  if (focused && this.cursorBlinkOn) {
+    val caretX = minF32(bounds.right() - 8.0f32, textX + curText.utf8.len.toF32() * (fs * 0.56f32) + 1.0f32)
+    val caretH = minF32(bounds.h - 10.0f32, fs + 4.0f32)
+    val caretY = bounds.y + (bounds.h - caretH) * 0.5f32
+    frame
+      .rect(Rect(caretX, caretY, 2.0f32, caretH))
+      .fill(this.theme.accent)
+      .draw(frame)
+  }
+
+  frame.popClip()
+  TextInputResult(curText, submitted, focused)
+}
+
+// ---- ScrollArea ---------------------------------------------------------------------------
+
+data ScrollAreaResult(
+  val scrollY: F32,
+  val contentRect: Rect,
+  val maxScroll: F32
+)
+
+impl Eq for ScrollAreaResult {
+  fun eq(&this, other: &ScrollAreaResult): Bool =
+    this.scrollY.toBits() == other.scrollY.toBits() &&
+      this.contentRect == other.contentRect &&
+      this.maxScroll.toBits() == other.maxScroll.toBits()
+}
+
+// Begins a scrollable, auto-clipped region with mouse wheel support and scrollbar thumb.
+// Always pair with `ui.endScrollArea(frame)` (or `frame.popClip()`) after drawing contents!
+fun Ui.scrollArea(
+  &mut this,
+  frame: &mut Frame,
+  id: U32,
+  bounds: Rect,
+  contentHeight: F32,
+  scrollY: F32
+): ScrollAreaResult {
+  val maxScroll = maxF32(0.0f32, contentHeight - bounds.h)
+  val showBar = maxScroll > 0.5f32
+  val barW = if (showBar) { 10.0f32 } else { 0.0f32 }
+  val viewW = maxF32(0.0f32, bounds.w - barW)
+
+  val mpos = this.input.mousePos()
+  val hovered = bounds.containsPoint(mpos)
+  var nextScroll = clampF32(scrollY, 0.0f32, maxScroll)
+
+  if (hovered && this.input.wheelY != 0.0f32) {
+    nextScroll = clampF32(nextScroll + this.input.wheelY, 0.0f32, maxScroll)
+  }
+
+  // Draw container background & border before clipping content
+  frame
+    .rect(bounds)
+    .fill(this.theme.trackBg)
+    .stroke(1.0f32, this.theme.panelBorder)
+    .radius(4.0f32)
+    .draw(frame)
+
+  if (showBar && bounds.h > 8.0f32) {
+    val trackRect = Rect(bounds.x + viewW + 2.0f32, bounds.y + 3.0f32, barW - 4.0f32, bounds.h - 6.0f32)
+    val thumbRatio = clampF32(bounds.h / maxF32(contentHeight, 1.0f32), 0.12f32, 1.0f32)
+    val thumbH = maxF32(18.0f32, trackRect.h * thumbRatio)
+    val travel = maxF32(0.0f32, trackRect.h - thumbH)
+
+    val barHovered = Rect(bounds.x + viewW, bounds.y, barW, bounds.h).containsPoint(mpos)
+    val justPressed = this.input.isMouseJustPressed(MOUSE_LEFT)
+    val mouseDown = this.input.isMouseDown(MOUSE_LEFT)
+
+    if (barHovered && justPressed) {
+      this.setActive(id)
+    } else if (!mouseDown && this.isActive(id)) {
+      this.clearActive()
+    }
+
+    if (this.isActive(id) && mouseDown && travel > 0.0001f32) {
+      val t = clampF32((mpos.y - trackRect.y - thumbH * 0.5f32) / travel, 0.0f32, 1.0f32)
+      nextScroll = lerpF32(0.0f32, maxScroll, t)
+    }
+
+    val scrollNorm = if (maxScroll > 0.0001f32) { nextScroll / maxScroll } else { 0.0f32 }
+    val thumbY = trackRect.y + travel * scrollNorm
+    val thumbCol = if (this.isActive(id) || barHovered) { this.theme.accent } else { this.theme.buttonBorder }
+
+    frame.rect(trackRect).fill(this.theme.inputBg).radius(3.0f32).draw(frame)
+    frame.rect(Rect(trackRect.x, thumbY, trackRect.w, thumbH)).fill(thumbCol).radius(3.0f32).draw(frame)
+  }
+
+  val clipRect = Rect(bounds.x + 1.0f32, bounds.y + 1.0f32, maxF32(0.0f32, viewW - 2.0f32), maxF32(0.0f32, bounds.h - 2.0f32))
+  frame.pushClip(clipRect)
+
+  val contentRect = Rect(clipRect.x, clipRect.y - nextScroll, clipRect.w, maxF32(contentHeight, clipRect.h))
+  ScrollAreaResult(nextScroll, contentRect, maxScroll)
+}
+
+fun Ui.endScrollArea(&this, frame: &mut Frame) {
+  frame.popClip()
+}
+
+// ---- Generic Grid (replaces RPG-only naming; uiSlotGrid kept as compat alias) -------------
+
+fun Ui.gridDetailed(
+  &this,
+  frame: &mut Frame,
+  origin: Vec2,
+  cols: U32,
+  rows: U32,
+  cellSize: F32,
+  gap: F32,
+  selectedIdx: I32
+): SlotGridResult {
+  var hoveredIdx = -1i32
+  var clickedIdx = -1i32
+  val mpos = this.input.mousePos()
+  val justClicked = this.input.isMouseJustPressed(MOUSE_LEFT)
+  val step = cellSize + gap
+
+  var idx = 0i32
+  for (r in 0u64 until rows.toU64()) {
+    for (c in 0u64 until cols.toU64()) {
+      val sx = origin.x + c.truncU32().toF32() * step
+      val sy = origin.y + r.truncU32().toF32() * step
+      val cell = Rect(sx, sy, cellSize, cellSize)
+      val isHovered = cell.containsPoint(mpos)
+      val isSelected = idx == selectedIdx
+
+      if (isHovered) {
+        hoveredIdx = idx
+        if (justClicked) {
+          clickedIdx = idx
+        }
+      }
+
+      val bg = if (isHovered) { this.theme.slotHover } else { this.theme.slotBg }
+      val border = if (isSelected) {
+        this.theme.slotSelected
+      } else if (isHovered) {
+        this.theme.buttonBorder
+      } else {
+        this.theme.slotBorder
+      }
+      val borderW = if (isSelected) { 2.5f32 } else { 1.5f32 }
+
+      frame.rect(cell).fill(bg).stroke(borderW, border).radius(4.0f32).draw(frame)
+
+      var sb = stringBuilder()
+      sb.addI64((idx + 1i32).toI64())
+      frame
+        .text(sb.build())
+        .at(sx + 5.0f32, sy + 13.0f32)
+        .size(11.0f32)
+        .align(ALIGN_LEFT)
+        .color(this.theme.mutedText)
+        .draw(frame)
+
+      idx = idx + 1i32
+    }
+  }
+
+  SlotGridResult(hoveredIdx, clickedIdx)
+}
+
+// Generic clickable cell grid returning clicked index (-1 if none clicked).
+fun Ui.grid(
+  &this,
+  frame: &mut Frame,
+  origin: Vec2,
+  cols: U32,
+  rows: U32,
+  cellSize: F32,
+  gap: F32,
+  selectedIdx: I32
+): I32 =
+  this.gridDetailed(frame, origin, cols, rows, cellSize, gap, selectedIdx).clickedIndex
+
+// ---- Modal Dialog -------------------------------------------------------------------------
+
+fun Ui.modalRect(&this, width: F32, height: F32): Rect {
+  val margin = 16.0f32
+  val mw = minF32(maxF32(width, 0.0f32), maxF32(0.0f32, this.viewport.w - margin * 2.0f32))
+  val mh = minF32(maxF32(height, 0.0f32), maxF32(0.0f32, this.viewport.h - margin * 2.0f32))
+  val mx = this.viewport.x + (this.viewport.w - mw) * 0.5f32
+  val my = this.viewport.y + (this.viewport.h - mh) * 0.5f32
+  Rect(mx, my, mw, mh)
+}
+
+// Draws a dimmed full-viewport backdrop and centered titled dialog, returning the inner content Rect.
+fun Ui.modal(&this, frame: &mut Frame, title: &String, width: F32, height: F32): Rect {
+  frame.rect(this.viewport).fill(this.theme.backdrop).draw(frame)
+  val box = this.modalRect(width, height)
+  this.panel(frame, box, title)
+  this.panelContentRect(box, title.utf8.len > 0u64)
+}
+
+// ---- Auto-clamped Tooltip -----------------------------------------------------------------
+
+fun Ui.tooltipRect(&this, anchor: Vec2, width: F32, height: F32, margin: F32): Rect {
+  val w = minF32(maxF32(width, 0.0f32), maxF32(0.0f32, this.viewport.w - margin * 2.0f32))
+  val h = minF32(maxF32(height, 0.0f32), maxF32(0.0f32, this.viewport.h - margin * 2.0f32))
+  val desiredX = anchor.x + 14.0f32
+  val desiredY = anchor.y + 14.0f32
+  val minX = this.viewport.x + margin
+  val minY = this.viewport.y + margin
+  val maxX = maxF32(minX, this.viewport.right() - margin - w)
+  val maxY = maxF32(minY, this.viewport.bottom() - margin - h)
+  Rect(clampF32(desiredX, minX, maxX), clampF32(desiredY, minY, maxY), w, h)
+}
+
+fun Ui.tooltip(&this, frame: &mut Frame, anchor: Vec2, text: &String): Rect {
+  val estW = clampF32(text.utf8.len.toF32() * (this.theme.fontSize * 0.58f32) + 24.0f32, 96.0f32, 320.0f32)
+  val box = this.tooltipRect(anchor, estW, 32.0f32, 8.0f32)
+  frame
+    .rect(box)
+    .fill(this.theme.tooltipBg)
+    .stroke(1.5f32, this.theme.tooltipBorder)
+    .radius(5.0f32)
+    .draw(frame)
+  frame
+    .text(text)
+    .at(box.x + 10.0f32, box.y + 20.0f32)
+    .size(maxF32(11.0f32, this.theme.fontSize - 1.0f32))
+    .align(ALIGN_LEFT)
+    .color(this.theme.textColor)
+    .draw(frame)
+  box
+}
+
+fun Ui.tooltipTitled(
+  &this,
+  frame: &mut Frame,
+  anchor: Vec2,
+  title: &String,
+  body: &String,
+  width: F32
+): Rect {
+  val height = if (body.utf8.len > 0u64) { 56.0f32 } else { 32.0f32 }
+  val box = this.tooltipRect(anchor, width, height, 8.0f32)
+  frame
+    .rect(box)
+    .fill(this.theme.tooltipBg)
+    .stroke(1.5f32, this.theme.tooltipBorder)
+    .radius(5.0f32)
+    .draw(frame)
+  frame
+    .text(title)
+    .at(box.x + 10.0f32, box.y + 20.0f32)
+    .size(this.theme.fontSize)
+    .align(ALIGN_LEFT)
+    .color(this.theme.accent)
+    .draw(frame)
+  if (body.utf8.len > 0u64) {
+    frame
+      .text(body)
+      .at(box.x + 10.0f32, box.y + 40.0f32)
+      .size(maxF32(10.0f32, this.theme.fontSize - 2.0f32))
+      .align(ALIGN_LEFT)
+      .color(this.theme.textColor)
+      .draw(frame)
+  }
+  box
+}
+
+// ===========================================================================================
+// v0.1.0 Backwards-Compatible Immediate-Mode API (`UiContext` + `DrawList`)
+// ===========================================================================================
 
 data UiContext(val viewportW: F32, val viewportH: F32, val theme: UiTheme)
 
@@ -162,7 +1059,7 @@ fun uiButton(
 @derive(Eq)
 data SlotGridResult(val hoveredIndex: I32, val clickedIndex: I32)
 
-// Inventory / hotbar slot grid with hover & selection highlight, returning hovered & clicked index (-1 if none).
+// Backwards-compatible inventory/hotbar slot grid returning hovered & clicked index (-1 if none).
 fun uiSlotGrid(
   dl: &mut DrawList,
   ui: &UiContext,
@@ -209,7 +1106,6 @@ fun uiSlotGrid(
       dl.emitRect(cell, bg, 4.0f32)
       dl.emitRectOutline(cell, borderW, border, 4.0f32)
 
-      // Slot hotkey number (1-based) in top-left corner
       var sb = stringBuilder()
       sb.addI64((idx + 1i32).toI64())
       dl.emitText(sx + 5.0f32, sy + 13.0f32, 11.0f32, ALIGN_LEFT, ui.theme.mutedText, sb.build())

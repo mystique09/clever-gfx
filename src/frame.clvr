@@ -1,0 +1,577 @@
+package clever_gfx
+
+// Ergonomic `Frame` facade & fluent draw builders.
+//
+// Unifies DrawList, Z-layered DrawQueue, Camera2D, clip stack, and AudioQueue behind
+// one stateful frame handle with composable builders:
+//   frame.rect(r).fill(c).stroke(2.0f32, border).radius(6.0f32).layer(5i32).draw(frame)
+//   frame.circle(cx, cy, r).fill(c).layer(-10i32).draw(frame)
+//   frame.line(a, b).thickness(2.0f32).color(c).draw(frame)
+//   frame.sprite(reg).at(x, y).size(64.0f32, 64.0f32).rot(0.2f32).tint(c).flip(true, false).draw(frame)
+//   frame.text("Hello").at(x, y).size(16.0f32).align(ALIGN_CENTER).color(c).draw(frame)
+
+data Frame(
+  val dl: DrawList,
+  val queue: DrawQueue,
+  val audio: AudioQueue,
+  val viewportW: F32,
+  val viewportH: F32,
+  val cameraActive: Bool,
+  val clipDepth: U32
+)
+
+fun frameNew(viewportW: F32, viewportH: F32): Frame =
+  Frame(
+    drawListWithCapacity(2048u64),
+    drawQueueNew(),
+    audioQueueNew(),
+    maxF32(viewportW, 0.0f32),
+    maxF32(viewportH, 0.0f32),
+    false,
+    0u32
+  )
+
+fun frameBegin(viewportW: F32, viewportH: F32, clearColor: Color): Frame {
+  var f = frameNew(viewportW, viewportH)
+  f.clear(clearColor)
+  f
+}
+
+fun Frame.viewport(&this): Rect = Rect(0.0f32, 0.0f32, this.viewportW, this.viewportH)
+
+fun Frame.cmdCount(&this): U32 = this.dl.cmdCount()
+
+fun Frame.queuedCount(&this): U64 = this.queue.len()
+
+fun Frame.audioCount(&this): U64 = this.audio.len()
+
+// Flush all Z-sorted queued commands into the underlying DrawList (called automatically on
+// camera/clip boundaries and on `finish()`).
+fun Frame.flushLayers(&mut this) {
+  if (this.queue.len() == 0u64) { return }
+  var dl = this.dl.share()
+  var q = this.queue.share()
+  val a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val camOn = this.cameraActive
+  val cd = this.clipDepth
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, camOn, cd)
+  q.flushTo(dl)
+  this = Frame(dl, q, a, vw, vh, camOn, cd)
+}
+
+fun Frame.clear(&mut this, color: Color) {
+  this.flushLayers()
+  var dl = this.dl.share()
+  val q = this.queue.share()
+  val a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val camOn = this.cameraActive
+  val cd = this.clipDepth
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, camOn, cd)
+  dl.emitClear(color)
+  this = Frame(dl, q, a, vw, vh, camOn, cd)
+}
+
+fun Frame.setCamera(&mut this, cam: &Camera2D) {
+  this.setCameraRaw(cam.pos.x, cam.pos.y, cam.zoom, cam.rot)
+}
+
+fun Frame.setCameraRaw(&mut this, cx: F32, cy: F32, zoom: F32, rot: F32) {
+  this.flushLayers()
+  var dl = this.dl.share()
+  val q = this.queue.share()
+  val a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val cd = this.clipDepth
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, true, cd)
+  dl.emitSetCameraRaw(cx, cy, zoom, rot)
+  this = Frame(dl, q, a, vw, vh, true, cd)
+}
+
+fun Frame.resetCamera(&mut this) {
+  this.flushLayers()
+  var dl = this.dl.share()
+  val q = this.queue.share()
+  val a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val cd = this.clipDepth
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, false, cd)
+  dl.emitResetCamera()
+  this = Frame(dl, q, a, vw, vh, false, cd)
+}
+
+fun Frame.pushClip(&mut this, r: Rect) {
+  this.flushLayers()
+  var dl = this.dl.share()
+  val q = this.queue.share()
+  val a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val camOn = this.cameraActive
+  val cd = this.clipDepth +% 1u32
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, camOn, cd)
+  dl.emitPushClip(r)
+  this = Frame(dl, q, a, vw, vh, camOn, cd)
+}
+
+fun Frame.popClip(&mut this) {
+  this.flushLayers()
+  var dl = this.dl.share()
+  val q = this.queue.share()
+  val a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val camOn = this.cameraActive
+  val cd = if (this.clipDepth > 0u32) { this.clipDepth - 1u32 } else { 0u32 }
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, camOn, cd)
+  dl.emitPopClip()
+  this = Frame(dl, q, a, vw, vh, camOn, cd)
+}
+
+fun Frame.pushCmd(&mut this, layer: I32, cmd: DrawCmd) {
+  val dl = this.dl.share()
+  var q = this.queue.share()
+  val a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val camOn = this.cameraActive
+  val cd = this.clipDepth
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, camOn, cd)
+  q.push(layer, cmd)
+  this = Frame(dl, q, a, vw, vh, camOn, cd)
+}
+
+fun Frame.playSound(&mut this, soundId: U32, volume: F32, loopFlag: Bool) {
+  val dl = this.dl.share()
+  val q = this.queue.share()
+  var a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val camOn = this.cameraActive
+  val cd = this.clipDepth
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, camOn, cd)
+  a.play(soundId, volume, loopFlag)
+  this = Frame(dl, q, a, vw, vh, camOn, cd)
+}
+
+fun Frame.stopSound(&mut this, soundId: U32) {
+  val dl = this.dl.share()
+  val q = this.queue.share()
+  var a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val camOn = this.cameraActive
+  val cd = this.clipDepth
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, camOn, cd)
+  a.stop(soundId)
+  this = Frame(dl, q, a, vw, vh, camOn, cd)
+}
+
+// Flush pending Z-layered draw commands and queued audio cues into one CGFX binary packet.
+fun Frame.finish(&mut this): Bytes {
+  this.flushLayers()
+  var dl = this.dl.share()
+  val q = this.queue.share()
+  var a = this.audio.share()
+  val vw = this.viewportW
+  val vh = this.viewportH
+  val camOn = this.cameraActive
+  val cd = this.clipDepth
+  this = Frame(drawListNew(), drawQueueNew(), audioQueueNew(), vw, vh, camOn, cd)
+  a.flushTo(dl)
+  val out = dl.finish()
+  this = Frame(dl, q, a, vw, vh, camOn, cd)
+  out
+}
+
+// ---- RectDraw Builder ---------------------------------------------------------------------
+
+data RectDraw(
+  val bounds: Rect,
+  val hasFill: Bool,
+  val fillColor: Color,
+  val hasStroke: Bool,
+  val strokeWidth: F32,
+  val strokeColor: Color,
+  val cornerRadius: F32,
+  val zLayer: I32
+)
+
+impl Eq for RectDraw {
+  fun eq(&this, other: &RectDraw): Bool =
+    this.bounds == other.bounds &&
+      this.hasFill == other.hasFill &&
+      this.fillColor == other.fillColor &&
+      this.hasStroke == other.hasStroke &&
+      this.strokeWidth.toBits() == other.strokeWidth.toBits() &&
+      this.strokeColor == other.strokeColor &&
+      this.cornerRadius.toBits() == other.cornerRadius.toBits() &&
+      this.zLayer == other.zLayer
+}
+
+fun rectDraw(r: Rect): RectDraw =
+  RectDraw(r, false, colorWhite(), false, 1.0f32, colorWhite(), 0.0f32, 0i32)
+
+fun Frame.rect(&this, r: Rect): RectDraw = rectDraw(r)
+
+fun RectDraw.fill(&this, color: Color): RectDraw =
+  RectDraw(
+    this.bounds,
+    true,
+    color,
+    this.hasStroke,
+    this.strokeWidth,
+    this.strokeColor,
+    this.cornerRadius,
+    this.zLayer
+  )
+
+fun RectDraw.stroke(&this, thickness: F32, color: Color): RectDraw =
+  RectDraw(
+    this.bounds,
+    this.hasFill,
+    this.fillColor,
+    true,
+    thickness,
+    color,
+    this.cornerRadius,
+    this.zLayer
+  )
+
+fun RectDraw.radius(&this, r: F32): RectDraw =
+  RectDraw(
+    this.bounds,
+    this.hasFill,
+    this.fillColor,
+    this.hasStroke,
+    this.strokeWidth,
+    this.strokeColor,
+    r,
+    this.zLayer
+  )
+
+fun RectDraw.layer(&this, z: I32): RectDraw =
+  RectDraw(
+    this.bounds,
+    this.hasFill,
+    this.fillColor,
+    this.hasStroke,
+    this.strokeWidth,
+    this.strokeColor,
+    this.cornerRadius,
+    z
+  )
+
+fun RectDraw.draw(&this, frame: &mut Frame) {
+  if (this.hasFill || !this.hasStroke) {
+    frame.pushCmd(
+      this.zLayer,
+      DrawCmd.Rect(
+        this.bounds.x,
+        this.bounds.y,
+        this.bounds.w,
+        this.bounds.h,
+        this.fillColor.toRgbaU32(),
+        this.cornerRadius
+      )
+    )
+  }
+  if (this.hasStroke) {
+    frame.pushCmd(
+      this.zLayer,
+      DrawCmd.RectOutline(
+        this.bounds.x,
+        this.bounds.y,
+        this.bounds.w,
+        this.bounds.h,
+        this.strokeWidth,
+        this.strokeColor.toRgbaU32(),
+        this.cornerRadius
+      )
+    )
+  }
+}
+
+// ---- CircleDraw Builder -------------------------------------------------------------------
+
+data CircleDraw(
+  val cx: F32,
+  val cy: F32,
+  val r: F32,
+  val fillColor: Color,
+  val zLayer: I32
+)
+
+impl Eq for CircleDraw {
+  fun eq(&this, other: &CircleDraw): Bool =
+    this.cx.toBits() == other.cx.toBits() &&
+      this.cy.toBits() == other.cy.toBits() &&
+      this.r.toBits() == other.r.toBits() &&
+      this.fillColor == other.fillColor &&
+      this.zLayer == other.zLayer
+}
+
+fun circleDraw(cx: F32, cy: F32, r: F32): CircleDraw =
+  CircleDraw(cx, cy, r, colorWhite(), 0i32)
+
+fun Frame.circle(&this, cx: F32, cy: F32, r: F32): CircleDraw = circleDraw(cx, cy, r)
+
+fun CircleDraw.fill(&this, color: Color): CircleDraw =
+  CircleDraw(this.cx, this.cy, this.r, color, this.zLayer)
+
+fun CircleDraw.color(&this, color: Color): CircleDraw =
+  CircleDraw(this.cx, this.cy, this.r, color, this.zLayer)
+
+fun CircleDraw.layer(&this, z: I32): CircleDraw =
+  CircleDraw(this.cx, this.cy, this.r, this.fillColor, z)
+
+fun CircleDraw.draw(&this, frame: &mut Frame) {
+  frame.pushCmd(
+    this.zLayer,
+    DrawCmd.Circle(this.cx, this.cy, this.r, this.fillColor.toRgbaU32())
+  )
+}
+
+// ---- LineDraw Builder ---------------------------------------------------------------------
+
+data LineDraw(
+  val p1: Vec2,
+  val p2: Vec2,
+  val lineWidth: F32,
+  val lineColor: Color,
+  val zLayer: I32
+)
+
+impl Eq for LineDraw {
+  fun eq(&this, other: &LineDraw): Bool =
+    this.p1 == other.p1 &&
+      this.p2 == other.p2 &&
+      this.lineWidth.toBits() == other.lineWidth.toBits() &&
+      this.lineColor == other.lineColor &&
+      this.zLayer == other.zLayer
+}
+
+fun lineDraw(a: Vec2, b: Vec2): LineDraw =
+  LineDraw(a, b, 1.0f32, colorWhite(), 0i32)
+
+fun Frame.line(&this, a: Vec2, b: Vec2): LineDraw = lineDraw(a, b)
+
+fun LineDraw.thickness(&this, t: F32): LineDraw =
+  LineDraw(this.p1, this.p2, t, this.lineColor, this.zLayer)
+
+fun LineDraw.color(&this, c: Color): LineDraw =
+  LineDraw(this.p1, this.p2, this.lineWidth, c, this.zLayer)
+
+fun LineDraw.layer(&this, z: I32): LineDraw =
+  LineDraw(this.p1, this.p2, this.lineWidth, this.lineColor, z)
+
+fun LineDraw.draw(&this, frame: &mut Frame) {
+  frame.pushCmd(
+    this.zLayer,
+    DrawCmd.Line(
+      this.p1.x,
+      this.p1.y,
+      this.p2.x,
+      this.p2.y,
+      this.lineWidth,
+      this.lineColor.toRgbaU32()
+    )
+  )
+}
+
+// ---- SpriteDraw Builder -------------------------------------------------------------------
+
+data SpriteDraw(
+  val region: SpriteRegion,
+  val dest: Rect,
+  val rotation: F32,
+  val tintColor: Color,
+  val flipFlags: U8,
+  val zLayer: I32
+)
+
+impl Eq for SpriteDraw {
+  fun eq(&this, other: &SpriteDraw): Bool =
+    this.region == other.region &&
+      this.dest == other.dest &&
+      this.rotation.toBits() == other.rotation.toBits() &&
+      this.tintColor == other.tintColor &&
+      this.flipFlags == other.flipFlags &&
+      this.zLayer == other.zLayer
+}
+
+fun spriteDraw(region: &SpriteRegion): SpriteDraw =
+  SpriteDraw(
+    SpriteRegion(region.texId, region.src, region.pivot, region.flipFlags),
+    Rect(0.0f32, 0.0f32, region.src.w, region.src.h),
+    0.0f32,
+    colorWhite(),
+    region.flipFlags,
+    0i32
+  )
+
+fun Frame.sprite(&this, region: &SpriteRegion): SpriteDraw = spriteDraw(region)
+
+fun SpriteDraw.at(&this, x: F32, y: F32): SpriteDraw =
+  SpriteDraw(
+    this.region,
+    Rect(x, y, this.dest.w, this.dest.h),
+    this.rotation,
+    this.tintColor,
+    this.flipFlags,
+    this.zLayer
+  )
+
+fun SpriteDraw.size(&this, w: F32, h: F32): SpriteDraw =
+  SpriteDraw(
+    this.region,
+    Rect(this.dest.x, this.dest.y, w, h),
+    this.rotation,
+    this.tintColor,
+    this.flipFlags,
+    this.zLayer
+  )
+
+fun SpriteDraw.dst(&this, r: Rect): SpriteDraw =
+  SpriteDraw(
+    this.region,
+    r,
+    this.rotation,
+    this.tintColor,
+    this.flipFlags,
+    this.zLayer
+  )
+
+fun SpriteDraw.rot(&this, rad: F32): SpriteDraw =
+  SpriteDraw(
+    this.region,
+    this.dest,
+    rad,
+    this.tintColor,
+    this.flipFlags,
+    this.zLayer
+  )
+
+fun SpriteDraw.tint(&this, c: Color): SpriteDraw =
+  SpriteDraw(
+    this.region,
+    this.dest,
+    this.rotation,
+    c,
+    this.flipFlags,
+    this.zLayer
+  )
+
+fun SpriteDraw.flip(&this, fx: Bool, fy: Bool): SpriteDraw =
+  SpriteDraw(
+    this.region,
+    this.dest,
+    this.rotation,
+    this.tintColor,
+    makeFlipFlags(fx, fy),
+    this.zLayer
+  )
+
+fun SpriteDraw.pivot(&this, px: F32, py: F32): SpriteDraw =
+  SpriteDraw(
+    this.region.withPivot(px, py),
+    this.dest,
+    this.rotation,
+    this.tintColor,
+    this.flipFlags,
+    this.zLayer
+  )
+
+fun SpriteDraw.layer(&this, z: I32): SpriteDraw =
+  SpriteDraw(
+    this.region,
+    this.dest,
+    this.rotation,
+    this.tintColor,
+    this.flipFlags,
+    z
+  )
+
+fun SpriteDraw.draw(&this, frame: &mut Frame) {
+  val ox = this.dest.x - this.region.pivot.x * this.dest.w
+  val oy = this.dest.y - this.region.pivot.y * this.dest.h
+  frame.pushCmd(
+    this.zLayer,
+    DrawCmd.Sprite(
+      this.region.texId.id,
+      this.region.src.x,
+      this.region.src.y,
+      this.region.src.w,
+      this.region.src.h,
+      ox,
+      oy,
+      this.dest.w,
+      this.dest.h,
+      this.rotation,
+      this.flipFlags,
+      this.tintColor.toRgbaU32()
+    )
+  )
+}
+
+// ---- TextDraw Builder ---------------------------------------------------------------------
+
+data TextDraw(
+  val content: String,
+  val x: F32,
+  val y: F32,
+  val fontSize: F32,
+  val textAlign: U8,
+  val textColor: Color,
+  val zLayer: I32
+)
+
+impl Eq for TextDraw {
+  fun eq(&this, other: &TextDraw): Bool =
+    this.content == other.content &&
+      this.x.toBits() == other.x.toBits() &&
+      this.y.toBits() == other.y.toBits() &&
+      this.fontSize.toBits() == other.fontSize.toBits() &&
+      this.textAlign == other.textAlign &&
+      this.textColor == other.textColor &&
+      this.zLayer == other.zLayer
+}
+
+fun textDraw(content: &String): TextDraw =
+  TextDraw(content.share(), 0.0f32, 0.0f32, 14.0f32, ALIGN_LEFT, colorWhite(), 0i32)
+
+fun Frame.text(&this, content: &String): TextDraw = textDraw(content)
+
+fun TextDraw.at(&this, x: F32, y: F32): TextDraw =
+  TextDraw(this.content.share(), x, y, this.fontSize, this.textAlign, this.textColor, this.zLayer)
+
+fun TextDraw.size(&this, px: F32): TextDraw =
+  TextDraw(this.content.share(), this.x, this.y, px, this.textAlign, this.textColor, this.zLayer)
+
+fun TextDraw.align(&this, a: U8): TextDraw =
+  TextDraw(this.content.share(), this.x, this.y, this.fontSize, a, this.textColor, this.zLayer)
+
+fun TextDraw.color(&this, c: Color): TextDraw =
+  TextDraw(this.content.share(), this.x, this.y, this.fontSize, this.textAlign, c, this.zLayer)
+
+fun TextDraw.layer(&this, z: I32): TextDraw =
+  TextDraw(this.content.share(), this.x, this.y, this.fontSize, this.textAlign, this.textColor, z)
+
+fun TextDraw.draw(&this, frame: &mut Frame) {
+  frame.pushCmd(
+    this.zLayer,
+    DrawCmd.Text(
+      this.x,
+      this.y,
+      this.fontSize,
+      this.textAlign,
+      this.textColor.toRgbaU32(),
+      this.content.share()
+    )
+  )
+}

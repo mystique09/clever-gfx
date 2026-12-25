@@ -1,0 +1,303 @@
+import clever_gfx.*
+
+// v0.2.0 Interactive Showcase Demo
+// Exercises the full clever-gfx v0.2.0 API:
+// - `Frame` facade & fluent builders (rect, circle, line, sprite, text, camera, clip, audio)
+// - `UiTheme` (Dark / Light / RPG) + fluent `.withAccent(...)`
+// - Stateful `Ui` widgets: panel, label, progressBar, button, checkbox, slider,
+//   textInput (focus/type/backspace/enter), scrollArea (wheel/clip/scrollbar), grid, modal, tooltip.
+
+const SHOWCASE_TEX_HERO: U32 = 1u32
+const SHOWCASE_TEX_SLIME: U32 = 2u32
+const SHOWCASE_TEX_TILES: U32 = 3u32
+
+const SHOWCASE_SFX_CLICK: U32 = 102u32
+const SHOWCASE_SFX_CHIME: U32 = 101u32
+
+data ShowcaseState(
+  val themeIndex: U32,
+  val cameraZoom: F32,
+  val showGridOverlay: Bool,
+  val followHero: Bool,
+  val modalOpen: Bool,
+  val selectedCell: I32,
+  val scrollY: F32,
+  val heroName: String,
+  val uiFocusedId: U32,
+  val uiActiveId: U32,
+  val submittedCount: U32
+)
+
+fun showcaseInitialState(): ShowcaseState =
+  ShowcaseState(
+    0u32,
+    1.15f32,
+    true,
+    true,
+    false,
+    0i32,
+    0.0f32,
+    "Sir Clever",
+    0u32,
+    0u32,
+    0u32
+  )
+
+private fun pickTheme(idx: U32): UiTheme =
+  if (idx == 1u32) {
+    uiThemeLight()
+  } else if (idx == 2u32) {
+    uiThemeRpg()
+  } else {
+    uiThemeDark()
+  }
+
+data ShowcaseFrameOut(val nextState: ShowcaseState, val stream: Bytes)
+
+fun stepShowcaseFrame(
+  st: &ShowcaseState,
+  width: F32,
+  height: F32,
+  inp: &InputState,
+  elapsed: F32
+): ShowcaseFrameOut {
+  val w = maxF32(width, 480.0f32)
+  val h = maxF32(height, 320.0f32)
+  val theme = pickTheme(st.themeIndex)
+  val clearCol = if (st.themeIndex == 1u32) {
+    rgb(220u8, 228u8, 240u8)
+  } else {
+    rgb(16u8, 22u8, 36u8)
+  }
+
+  var frame = frameBegin(w, h, clearCol)
+
+  // ---- World-space animated scene ---------------------------------------------------------
+  val heroX = (elapsed * 0.8f32).sin() * 64.0f32
+  val camTarget = if (st.followHero) { vec2(heroX, 0.0f32) } else { vec2Zero() }
+  val cam = Camera2D(camTarget, clampF32(st.cameraZoom, 0.6f32, 2.2f32), 0.0f32, w, h)
+  frame.setCamera(cam)
+
+  // Sky orb & ground layers
+  frame.circle(-180.0f32, -90.0f32, 42.0f32).fill(rgba(246u8, 224u8, 140u8, 225u8)).layer(-20i32).draw(frame)
+  frame.rect(rect(-520.0f32, 64.0f32, 1040.0f32, 260.0f32)).fill(rgb(34u8, 76u8, 56u8)).layer(-15i32).draw(frame)
+
+  // Optional world debug grid lines
+  if (st.showGridOverlay) {
+    for (i in 0u64 until 11u64) {
+      val gx = -300.0f32 + i.truncU32().toF32() * 60.0f32
+      frame
+        .line(vec2(gx, -140.0f32), vec2(gx, 140.0f32))
+        .thickness(1.0f32)
+        .color(rgba(120u8, 150u8, 200u8, 55u8))
+        .layer(-12i32)
+        .draw(frame)
+    }
+  }
+
+  val tileReg = spriteRegion(textureId(SHOWCASE_TEX_TILES), 0.0f32, 0.0f32, 32.0f32, 32.0f32)
+  for (i in 0u64 until 14u64) {
+    val tx = -336.0f32 + i.truncU32().toF32() * 48.0f32
+    val tileDst = rect(tx, 64.0f32, 48.0f32, 48.0f32)
+    if (cam.isRectVisible(tileDst)) {
+      frame.sprite(tileReg).dst(tileDst).layer(-10i32).draw(frame)
+    }
+  }
+
+  val heroClip = animClipFromStrip(textureId(SHOWCASE_TEX_HERO), 0.0f32, 0.0f32, 32.0f32, 32.0f32, 4u32, 6.0f32, true)
+  val heroRegOpt = animPlayerNew().step(heroClip, elapsed).currentRegion(heroClip)
+  if (heroRegOpt != null) {
+    val reg: SpriteRegion = heroRegOpt
+    frame.sprite(reg).pivot(0.5f32, 1.0f32).dst(rect(heroX - 40.0f32, 64.0f32, 64.0f32, 64.0f32)).layer(0i32).draw(frame)
+  }
+  frame.text(st.heroName).at(heroX - 40.0f32, -10.0f32).size(13.0f32).align(ALIGN_CENTER).color(theme.accent).layer(5i32).draw(frame)
+
+  val slimeClip = animClipFromStrip(textureId(SHOWCASE_TEX_SLIME), 0.0f32, 0.0f32, 32.0f32, 32.0f32, 4u32, 5.0f32, true)
+  val slimeRegOpt = animPlayerNew().step(slimeClip, elapsed).currentRegion(slimeClip)
+  val hop = absF32((elapsed * 3.0f32).sin()) * 14.0f32
+  if (slimeRegOpt != null) {
+    val reg: SpriteRegion = slimeRegOpt
+    frame
+      .sprite(reg)
+      .pivot(0.5f32, 1.0f32)
+      .dst(rect(130.0f32, 64.0f32 - hop, 88.0f32, 88.0f32))
+      .flip(true, false)
+      .tint(rgba(130u8, 255u8, 160u8, 255u8))
+      .layer(10i32)
+      .draw(frame)
+  }
+
+  frame.resetCamera()
+
+  // ---- Screen-space themed immediate-mode UI ----------------------------------------------
+  val blinkOn = ((elapsed * 2.0f32).floor().truncU64() % 2u64) == 0u64
+  var ui = Ui(
+    theme,
+    InputState(
+      inp.keysDown.share(),
+      inp.prevKeysDown.share(),
+      inp.mouseX,
+      inp.mouseY,
+      inp.prevMouseX,
+      inp.prevMouseY,
+      inp.mouseButtons,
+      inp.prevMouseButtons,
+      inp.wheelX,
+      inp.wheelY,
+      inp.touches.share(),
+      inp.textQueue.share()
+    ),
+    frame.viewport(),
+    st.uiFocusedId,
+    st.uiActiveId,
+    blinkOn
+  )
+
+  var nextThemeIdx = st.themeIndex
+  var nextZoom = st.cameraZoom
+  var nextGrid = st.showGridOverlay
+  var nextFollow = st.followHero
+  var nextModal = st.modalOpen
+  var nextCell = st.selectedCell
+  var nextScroll = st.scrollY
+  var nextName = st.heroName.share()
+  var nextSubmits = st.submittedCount
+
+  // Left Inspector Panel
+  val leftPanel = rect(16.0f32, 16.0f32, 276.0f32, minF32(436.0f32, h - 32.0f32))
+  ui.panel(frame, leftPanel, "clever-gfx v0.2 Showcase")
+  val inner = ui.panelContentRect(leftPanel, true)
+
+  // Theme switcher row
+  val btnW = (inner.w - 12.0f32) / 3.0f32
+  if (ui.button(frame, 10u32, rect(inner.x, inner.y, btnW, 28.0f32), "Dark")) {
+    nextThemeIdx = 0u32
+    frame.playSound(SHOWCASE_SFX_CLICK, 0.6f32, false)
+  }
+  if (ui.button(frame, 11u32, rect(inner.x + btnW + 6.0f32, inner.y, btnW, 28.0f32), "Light")) {
+    nextThemeIdx = 1u32
+    frame.playSound(SHOWCASE_SFX_CLICK, 0.6f32, false)
+  }
+  if (ui.button(frame, 12u32, rect(inner.x + (btnW + 6.0f32) * 2.0f32, inner.y, btnW, 28.0f32), "RPG")) {
+    nextThemeIdx = 2u32
+    frame.playSound(SHOWCASE_SFX_CLICK, 0.6f32, false)
+  }
+
+  // TextInput widget
+  ui.labelStyled(frame, inner.x, inner.y + 46.0f32, "Hero Name (click & type):", labelStyleMuted(ui.theme))
+  val nameRes = ui.textInput(frame, 20u32, rect(inner.x, inner.y + 54.0f32, inner.w, 32.0f32), nextName, "Type hero name...")
+  nextName = nameRes.text.share()
+  if (nameRes.submitted) {
+    nextSubmits = nextSubmits + 1u32
+    frame.playSound(SHOWCASE_SFX_CHIME, 0.8f32, false)
+  }
+
+  // Slider widget (Camera Zoom)
+  ui.labelStyled(frame, inner.x, inner.y + 106.0f32, "Camera Zoom:", labelStyleMuted(ui.theme))
+  nextZoom = ui.slider(frame, 30u32, rect(inner.x, inner.y + 114.0f32, inner.w, 22.0f32), nextZoom, 0.6f32, 2.0f32)
+
+  // ProgressBar widget
+  val zoomPct = ((nextZoom - 0.6f32) / 1.4f32) * 100.0f32
+  ui.progressBarBuilder(rect(inner.x, inner.y + 144.0f32, inner.w, 20.0f32), zoomPct, 100.0f32, "Zoom Level")
+    .fillColor(theme.accent)
+    .draw(frame)
+
+  // Checkboxes
+  nextGrid = ui.checkbox(frame, 40u32, inner.x, inner.y + 174.0f32, "Show World Grid", nextGrid)
+  nextFollow = ui.checkbox(frame, 41u32, inner.x, inner.y + 202.0f32, "Camera Follow Hero", nextFollow)
+
+  // ScrollArea widget (clipped event log)
+  ui.labelStyled(frame, inner.x, inner.y + 240.0f32, "Scrollable Log (mouse wheel):", labelStyleMuted(ui.theme))
+  val scrollBox = rect(inner.x, inner.y + 248.0f32, inner.w, 96.0f32)
+  val scrollRes = ui.scrollArea(frame, 50u32, scrollBox, 260.0f32, nextScroll)
+  nextScroll = scrollRes.scrollY
+  for (row in 0u64 until 10u64) {
+    val ry = scrollRes.contentRect.y + 18.0f32 + row.truncU32().toF32() * 24.0f32
+    ui.labelStyled(
+      frame,
+      scrollRes.contentRect.x + 8.0f32,
+      ry,
+      "#${row + 1u64}  Frame batch & SDF layer ok",
+      labelStyleMuted(ui.theme)
+    )
+  }
+  ui.endScrollArea(frame)
+
+  // Modal trigger button
+  if (ui.button(frame, 60u32, rect(inner.x, inner.y + 354.0f32, inner.w, 30.0f32), "Open Modal Dialog")) {
+    nextModal = true
+    frame.playSound(SHOWCASE_SFX_CHIME, 0.7f32, false)
+  }
+
+  // Bottom-right generic interactive Grid
+  val gridW = 4.0f32 * 44.0f32 + 3.0f32 * 8.0f32
+  val gridX = w - gridW - 20.0f32
+  val gridY = h - 44.0f32 - 20.0f32
+  val gridRes = ui.gridDetailed(frame, vec2(gridX, gridY), 4u32, 1u32, 44.0f32, 8.0f32, nextCell)
+  if (gridRes.clickedIndex >= 0i32) {
+    nextCell = gridRes.clickedIndex
+    frame.playSound(SHOWCASE_SFX_CLICK, 0.7f32, false)
+  }
+  if (gridRes.hoveredIndex >= 0i32 && !nextModal) {
+    val _tip = ui.tooltip(frame, inp.mousePos(), "Quick Slot #${gridRes.hoveredIndex + 1i32}")
+  }
+
+  // Modal dialog overlay
+  if (nextModal) {
+    val modalBody = ui.modal(frame, "clever-gfx v0.2.0 Modal", 360.0f32, 170.0f32)
+    ui.label(frame, modalBody.x, modalBody.y + 20.0f32, "WebGL2 GPU-batched + Canvas2D fallback")
+    ui.labelStyled(frame, modalBody.x, modalBody.y + 44.0f32, "Pure CleverLang CGFX v1 command stream.", labelStyleMuted(ui.theme))
+    if (ui.button(frame, 61u32, rect(modalBody.right() - 108.0f32, modalBody.bottom() - 32.0f32, 108.0f32, 30.0f32), "Close")) {
+      nextModal = false
+      frame.playSound(SHOWCASE_SFX_CLICK, 0.6f32, false)
+    }
+  }
+
+  val outStream = frame.finish()
+  val nextSt = ShowcaseState(
+    nextThemeIdx,
+    nextZoom,
+    nextGrid,
+    nextFollow,
+    nextModal,
+    nextCell,
+    nextScroll,
+    nextName,
+    ui.focusedId,
+    ui.activeId,
+    nextSubmits
+  )
+  ShowcaseFrameOut(nextSt, outStream)
+}
+
+// Stateless single-frame export compatible with the standard web & native preview harnesses.
+export fun renderShowcaseFrame(
+  width: F32,
+  height: F32,
+  mouseX: F32,
+  mouseY: F32,
+  mouseDown: Bool,
+  dt: F32
+): Bytes {
+  val inp = inputFromMouse(mouseX, mouseY, mouseDown, false)
+  val st = showcaseInitialState()
+  val out = stepShowcaseFrame(st, width, height, inp, maxF32(dt, 0.0f32))
+  out.stream.share()
+}
+
+// Self-verification helper: steps a showcase frame with real INP1 input and decodes the CGFX stream.
+export fun verifyShowcaseFrame(
+  width: F32,
+  height: F32,
+  mouseX: F32,
+  mouseY: F32,
+  mouseDown: Bool,
+  dt: F32
+): U64 {
+  val stream = renderShowcaseFrame(width, height, mouseX, mouseY, mouseDown, dt)
+  val r = decodeDrawStream(stream)
+  when (r) {
+    is Ok -> r.value.len
+    is Err -> 0u64
+  }
+}

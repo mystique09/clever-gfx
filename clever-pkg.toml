@@ -1,6 +1,6 @@
 [registry]
 name = "@mystique09/clever-gfx"
-version = "0.1.0"
-description = "Pure CleverLang zero-FFI 2D game graphics command-buffer renderer, immediate-mode UI, camera, sprite atlas/animation, and input library for WASM and native C hosts"
+version = "0.2.0"
+description = "Pure CleverLang zero-FFI 2D game graphics command-buffer renderer with fluent Frame builders, themed immediate-mode UI, WebGL2/Canvas2D web host, and Raylib/SDL3 C backends"
 license = "MIT"
 repository = "https://github.com/mystique09/clever-gfx"

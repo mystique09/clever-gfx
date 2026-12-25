@@ -1,11 +1,14 @@
 package clever_gfx
 
-// Pure CleverLang zero-FFI 2D game graphics & immediate-mode UI library.
+// Pure CleverLang zero-FFI 2D game graphics & immediate-mode UI library (v0.2.0).
 //
 // All modules in `src/` belong to the root `clever_gfx` package:
 // - math2d.clvr: Vec2, Rect, Color, Transform2D, Camera2D (world/screen projection, culling, smooth follow)
 // - input.clvr:  InputState (edge-tracked keyboard/mouse/wheel/touch/text) & binary INP1 packet codec
 // - atlas.clvr:  TextureId, SpriteRegion, SpriteAtlas, AnimClip, AnimPlayer
 // - cmd.clvr:    Compact little-endian CGFX binary DrawList encoder/decoder, AudioQueue, and Z-layer DrawQueue
-// - ui.clvr:     Immediate-mode 2D game HUD widgets (panel, label, bar, button, slot grid, clamped tooltip)
+// - frame.clvr:  Ergonomic Frame facade & fluent draw builders (RectDraw, CircleDraw, LineDraw, SpriteDraw, TextDraw)
+// - theme.clvr:  UiTheme presets (Dark, Light, RPG) & fluent customization modifiers
+// - ui.clvr:     Themed immediate-mode UI context (Ui) & widgets (panel, label, progressBar, button,
+//                checkbox, slider, textInput, scrollArea, grid, modal, tooltip) + v0.1 compatibility layer
 // - laws.clvr:   Property-based and deterministic specification laws

@@ -256,6 +256,16 @@ fun InputState.mousePos(&this): Vec2 = Vec2(this.mouseX, this.mouseY)
 fun InputState.mouseDelta(&this): Vec2 =
   Vec2(this.mouseX - this.prevMouseX, this.mouseY - this.prevMouseY)
 
+fun InputState.textChars(&this): Buf<U32> = cloneU32s(this.textQueue)
+
+fun InputState.textCharCount(&this): U64 = this.textQueue.len
+
+fun InputState.textCharAt(&this, idx: U64): U32
+  requires idx < this.textQueue.len
+{
+  this.textQueue[idx]
+}
+
 // ---- Binary input packet encoder / decoder ------------------------------------------------
 
 fun encodeInputPacket(st: &InputState): Bytes {

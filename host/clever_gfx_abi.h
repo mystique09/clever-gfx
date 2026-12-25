@@ -75,6 +75,29 @@ typedef enum CgfxTouchPhase {
   CGFX_TOUCH_CANCEL = 4
 } CgfxTouchPhase;
 
+/* Key codes aligned with src/input.clvr (DOM keyCode / ASCII) */
+typedef enum CgfxKeyCode {
+  CGFX_KEY_NONE      = 0,
+  CGFX_KEY_BACKSPACE = 8,
+  CGFX_KEY_TAB       = 9,
+  CGFX_KEY_ENTER     = 13,
+  CGFX_KEY_SHIFT     = 16,
+  CGFX_KEY_CTRL      = 17,
+  CGFX_KEY_ALT       = 18,
+  CGFX_KEY_ESCAPE    = 27,
+  CGFX_KEY_SPACE     = 32,
+  CGFX_KEY_LEFT      = 37,
+  CGFX_KEY_UP        = 38,
+  CGFX_KEY_RIGHT     = 39,
+  CGFX_KEY_DOWN      = 40,
+  CGFX_KEY_0         = 48,
+  CGFX_KEY_9         = 57,
+  CGFX_KEY_A         = 65,
+  CGFX_KEY_Z         = 90,
+  CGFX_KEY_F1        = 112,
+  CGFX_KEY_F12       = 123
+} CgfxKeyCode;
+
 /* ---- Color Unpack Helper (packed 0xRRGGBBAA) -------------------------------------------- */
 
 typedef struct CgfxColor {
@@ -356,6 +379,22 @@ static inline void cgfx_inp_write_header(
   dst[21] = key_count;
   dst[22] = touch_count;
   dst[23] = text_count;
+}
+
+static inline void cgfx_inp_write_key(uint8_t *dst, uint16_t keycode) {
+  cgfx_write_u16_le(dst, keycode);
+}
+
+static inline void cgfx_inp_write_touch(
+    uint8_t *dst, uint32_t id, float x, float y, uint8_t phase) {
+  cgfx_write_u32_le(dst + 0, id);
+  cgfx_write_f32_le(dst + 4, x);
+  cgfx_write_f32_le(dst + 8, y);
+  dst[12] = phase;
+}
+
+static inline void cgfx_inp_write_text(uint8_t *dst, uint32_t codepoint) {
+  cgfx_write_u32_le(dst, codepoint);
 }
 
 /*
