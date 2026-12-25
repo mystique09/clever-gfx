@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>clever-gfx · Pure CleverLang 2D Game Renderer &amp; HUD</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f131f;
+      --panel: #171d2e;
+      --border: #2f3b59;
+      --text: #e8edf7;
+      --muted: #9aa7c2;
+      --gold: #f1c40f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: radial-gradient(circle at top, #1b2440 0%, var(--bg) 70%);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      padding: 16px;
+    }
+    header {
+      width: min(960px, 100%);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    header strong { color: var(--gold); }
+    #stats { color: var(--muted); font-family: ui-monospace, monospace; }
+    canvas {
+      width: min(960px, 100%);
+      aspect-ratio: 16 / 9;
+      border: 2px solid var(--border);
+      border-radius: 10px;
+      background: #141c30;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+      cursor: crosshair;
+      image-rendering: pixelated;
+    }
+    #notice {
+      width: min(960px, 100%);
+      padding: 10px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    code {
+      background: #0b0e18;
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: #cfe0ff;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>clever-gfx</strong> · CGFX v1 Binary Command-Buffer Host</div>
+    <div id="stats">Loading backend…</div>
+  </header>
+  <canvas id="stage" width="960" height="540"></canvas>
+  <div id="notice">
+    Hover hotbar slots to inspect clamped tooltips, or click <strong>CAST HEAL</strong> to emit a
+    <code>CMD_AUDIO_PLAY</code> cue through Web Audio. Build the target into <code>web/</code> with
+    <code>clever wasm examples/hud_demo.clvr -o web/hud_demo.wasm</code> or
+    <code>clever js examples/hud_demo.clvr -o web/hud_demo.mjs</code>.
+  </div>
+
+  <script type="module">
+    import {
+      CleverGfxRenderer,
+      InputCapture,
+      MOUSE_BIT_LEFT,
+      loadCleverGfxWasm,
+      loadCleverGfxJs,
+    } from "./clever_gfx_bridge.mjs";
+
+    const canvas = document.getElementById("stage");
+    const statsEl = document.getElementById("stats");
+    const renderer = new CleverGfxRenderer(canvas);
+    renderer.registerProceduralDemoSprites();
+    const input = new InputCapture(canvas);
+
+    canvas.addEventListener("pointerdown", () => renderer.ensureAudioContext(), { once: true });
+
+    async function loadModule() {
+      try {
+        return await loadCleverGfxWasm("./hud_demo.wasm");
+      } catch (_) {
+        try {
+          return await loadCleverGfxJs("./hud_demo.mjs");
+        } catch (err) {
+          statsEl.textContent = "No compiled hud_demo.wasm or hud_demo.mjs found in web/";
+          console.warn(err);
+          return null;
+        }
+      }
+    }
+
+    const mod = await loadModule();
+    if (mod) {
+      let start = performance.now();
+      let last = start;
+      let frames = 0;
+      let fps = 0;
+      let fpsTimer = start;
+
+      function tick(now) {
+        const elapsed = (now - start) * 0.001;
+        const leftDown = (input.mouseButtons & MOUSE_BIT_LEFT) !== 0;
+        const stream = mod.renderDemoFrame(
+          canvas.width,
+          canvas.height,
+          input.mouseX,
+          input.mouseY,
+          leftDown,
+          elapsed
+        );
+        const info = renderer.execute(stream);
+
+        frames++;
+        if (now - fpsTimer >= 500) {
+          fps = Math.round((frames * 1000) / (now - fpsTimer));
+          frames = 0;
+          fpsTimer = now;
+          statsEl.textContent = `[${mod.backend.toUpperCase()}] ${fps} FPS · ${info.cmdCount} cmds · ${info.byteLength} B/frame`;
+        }
+        last = now;
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    }
+  </script>
+</body>
+</html>

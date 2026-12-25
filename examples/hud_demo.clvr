@@ -1,0 +1,222 @@
+import clever_gfx.*
+
+// Exported WASM-ready 2D RPG HUD & scene demo.
+// Produces a complete CGFX binary command stream rendered by web/clever_gfx_bridge.mjs
+// or any native C/Raylib/SDL3 host implementing host/clever_gfx_abi.h.
+
+// Texture IDs expected by the host bridge (procedural fallbacks built into web/clever_gfx_bridge.mjs)
+const TEX_HERO: U32 = 1u32
+const TEX_SLIME: U32 = 2u32
+const TEX_TILES: U32 = 3u32
+
+// Sound IDs
+const SFX_HEAL: U32 = 101u32
+const SFX_SELECT: U32 = 102u32
+
+private fun buildDemoAtlas(): SpriteAtlas {
+  var atlas = spriteAtlasNew()
+  atlas.addGrid("hero_idle", textureId(TEX_HERO), 4u32, 1u32, 32.0f32, 32.0f32)
+  atlas.addGrid("slime_hop", textureId(TEX_SLIME), 4u32, 1u32, 32.0f32, 32.0f32)
+  atlas.add("grass_tile", spriteRegion(textureId(TEX_TILES), 0.0f32, 0.0f32, 32.0f32, 32.0f32))
+  atlas
+}
+
+export fun renderDemoFrame(
+  width: F32,
+  height: F32,
+  mouseX: F32,
+  mouseY: F32,
+  mouseDown: Bool,
+  dt: F32
+): Bytes {
+  val w = maxF32(width, 320.0f32)
+  val h = maxF32(height, 240.0f32)
+  val elapsed = maxF32(dt, 0.0f32)
+
+  var dl = drawListWithCapacity(2048u64)
+  var audio = audioQueueNew()
+  val atlas = buildDemoAtlas()
+
+  // 1. Clear viewport with twilight sky color
+  dl.emitClear(rgb(20u8, 28u8, 48u8))
+
+  // 2. World-space scene with Camera2D + Z-layered DrawQueue + AnimPlayer
+  val heroWorldX = (elapsed * 0.7f32).sin() * 42.0f32
+  val cam = cameraDefault(w, h).followSmooth(vec2(heroWorldX, 0.0f32), 4.0f32, 0.016f32)
+  dl.emitSetCamera(cam)
+
+  var queue = drawQueueNew()
+
+  // Layer -20: distant hills & sky horizon
+  queue.pushCircle(-20i32, -160.0f32, -80.0f32, 44.0f32, rgba(246u8, 224u8, 140u8, 220u8))
+  queue.pushRect(-15i32, rect(-520.0f32, 60.0f32, 1040.0f32, 240.0f32), rgb(34u8, 72u8, 52u8), 0.0f32)
+  queue.pushRect(-14i32, rect(-520.0f32, 54.0f32, 1040.0f32, 12.0f32), rgb(64u8, 148u8, 84u8), 0.0f32)
+
+  // Layer -10: tiled ground strip (culled against Camera2D viewport!)
+  val grassOpt = atlas.get("grass_tile")
+  if (grassOpt != null) {
+    val grass: SpriteRegion = grassOpt
+    for (i in 0u64 until 16u64) {
+      val tx = -384.0f32 + i.truncU32().toF32() * 48.0f32
+      val tileDst = rect(tx, 62.0f32, 48.0f32, 48.0f32)
+      if (cam.isRectVisible(tileDst)) {
+        queue.pushSprite(-10i32, grass, tileDst, 0.0f32, colorWhite())
+      }
+    }
+  }
+
+  // Layer 0: animated Hero knight sprite
+  val heroClip = animClipFromStrip(textureId(TEX_HERO), 0.0f32, 0.0f32, 32.0f32, 32.0f32, 4u32, 6.0f32, true)
+  val heroAnim = animPlayerNew().step(heroClip, elapsed)
+  val heroRegOpt = heroAnim.currentRegion(heroClip)
+  if (heroRegOpt != null) {
+    val heroBase: SpriteRegion = heroRegOpt
+    val heroReg = heroBase.withPivot(0.5f32, 1.0f32)
+    queue.pushSprite(0i32, heroReg, rect(heroWorldX - 80.0f32, 60.0f32, 64.0f32, 64.0f32), 0.0f32, colorWhite())
+  }
+  queue.pushText(5i32, heroWorldX - 80.0f32, -14.0f32, 13.0f32, ALIGN_CENTER, colorGold(), "Sir Clever")
+
+  // Layer 10: animated Boss Slime King sprite
+  val slimeClip = animClipFromStrip(textureId(TEX_SLIME), 0.0f32, 0.0f32, 32.0f32, 32.0f32, 4u32, 5.0f32, true)
+  val slimeAnim = animPlayerNew().step(slimeClip, elapsed)
+  val slimeRegOpt = slimeAnim.currentRegion(slimeClip)
+  val bounceY = absF32((elapsed * 3.0f32).sin()) * 14.0f32
+  if (slimeRegOpt != null) {
+    val slimeBase: SpriteRegion = slimeRegOpt
+    val slimeReg = slimeBase.withPivot(0.5f32, 1.0f32).withFlip(true, false)
+    queue.pushSprite(
+      10i32,
+      slimeReg,
+      rect(140.0f32, 62.0f32 - bounceY, 96.0f32, 96.0f32),
+      0.0f32,
+      rgba(120u8, 255u8, 150u8, 255u8)
+    )
+  }
+  queue.pushText(15i32, 140.0f32, -48.0f32 - bounceY, 14.0f32, ALIGN_CENTER, colorRed(), "SLIME KING")
+
+  // Flush Z-sorted world draw queue & return to screen-space HUD coordinates
+  queue.flushTo(dl)
+  dl.emitResetCamera()
+
+  // 3. Screen-space RPG HUD (Immediate-Mode UI)
+  val ui = uiContextNew(w, h)
+  val inp = inputFromMouse(mouseX, mouseY, mouseDown, false)
+
+  // Top Boss Health Bar
+  val bossW = minF32(480.0f32, w - 40.0f32)
+  val bossX = (w - bossW) * 0.5f32
+  uiLabel(dl, w * 0.5f32, 26.0f32, "SLIME KING  -  LV. 42", 16.0f32, ALIGN_CENTER, colorGold())
+  uiBar(
+    dl,
+    rect(bossX, 34.0f32, bossW, 24.0f32),
+    6840.0f32,
+    10000.0f32,
+    rgb(204u8, 46u8, 64u8),
+    rgba(24u8, 16u8, 22u8, 230u8),
+    colorGold(),
+    "6,840 / 10,000 HP"
+  )
+
+  // Bottom-left Player Status Panel (HP / MP / XP)
+  val panelW = 264.0f32
+  val panelH = 148.0f32
+  val panelY = h - panelH - 16.0f32
+  uiPanel(dl, ui, rect(16.0f32, panelY, panelW, panelH), "Sir Clever  [Lv. 38]")
+
+  val barX = 28.0f32
+  val barW = panelW - 24.0f32
+  uiBar(
+    dl,
+    rect(barX, panelY + 38.0f32, barW, 22.0f32),
+    1240.0f32,
+    1500.0f32,
+    colorRed(),
+    rgba(42u8, 18u8, 22u8, 230u8),
+    rgb(156u8, 64u8, 74u8),
+    "HP 1240 / 1500"
+  )
+  uiBar(
+    dl,
+    rect(barX, panelY + 68.0f32, barW, 22.0f32),
+    510.0f32,
+    600.0f32,
+    colorBlue(),
+    rgba(18u8, 28u8, 48u8, 230u8),
+    rgb(80u8, 134u8, 196u8),
+    "MP 510 / 600"
+  )
+  uiBar(
+    dl,
+    rect(barX, panelY + 98.0f32, barW, 18.0f32),
+    7420.0f32,
+    10000.0f32,
+    colorGold(),
+    rgba(36u8, 30u8, 16u8, 230u8),
+    rgb(186u8, 152u8, 48u8),
+    "XP 74%"
+  )
+
+  // Interactive Action Button
+  val healBtn = rect(barX, panelY + 122.0f32, barW, 20.0f32)
+  val castHeal = uiButton(dl, ui, inp, healBtn, "CAST HEAL (+250 HP)")
+  if (castHeal) {
+    audio.play(SFX_HEAL, 0.85f32, false)
+    uiLabel(dl, w * 0.5f32, 80.0f32, "+250 HP RESTORED!", 18.0f32, ALIGN_CENTER, colorGreen())
+  }
+
+  // Bottom-center 6-slot RPG Hotbar
+  val slotSize = 48.0f32
+  val gap = 8.0f32
+  val hotbarW = 6.0f32 * slotSize + 5.0f32 * gap
+  val hotbarX = maxF32(panelW + 32.0f32, (w - hotbarW) * 0.5f32)
+  val hotbarY = h - slotSize - 20.0f32
+  val grid = uiSlotGrid(dl, ui, inp, vec2(hotbarX, hotbarY), 6u32, 1u32, slotSize, gap, 0i32)
+
+  if (grid.clickedIndex >= 0i32) {
+    audio.play(SFX_SELECT, 0.65f32, false)
+  }
+
+  // Auto-clamped tooltip when hovering a hotbar slot
+  if (grid.hoveredIndex >= 0i32) {
+    val tipTitle = if (grid.hoveredIndex == 0i32) {
+      "Steel Broadsword"
+    } else if (grid.hoveredIndex == 1i32) {
+      "Health Potion x12"
+    } else if (grid.hoveredIndex == 2i32) {
+      "Mana Elixir x8"
+    } else {
+      "Skill Slot #${grid.hoveredIndex + 1i32}"
+    }
+    val tipBody = if (grid.hoveredIndex == 0i32) {
+      "ATK +45  |  Crit +8%"
+    } else if (grid.hoveredIndex == 1i32) {
+      "Restores 350 HP instantly"
+    } else if (grid.hoveredIndex == 2i32) {
+      "Restores 200 MP instantly"
+    } else {
+      "Click to bind ability"
+    }
+    val _tipBox = uiTooltip(dl, ui, inp.mousePos(), tipTitle, tipBody, 210.0f32)
+  }
+
+  // Flush queued audio cues into the command stream
+  audio.flushTo(dl)
+  dl.finish()
+}
+
+// Self-verification helper: generates a frame and decodes the full CGFX stream back.
+export fun verifyDemoFrame(
+  width: F32,
+  height: F32,
+  mouseX: F32,
+  mouseY: F32,
+  mouseDown: Bool,
+  dt: F32
+): U64 {
+  val stream = renderDemoFrame(width, height, mouseX, mouseY, mouseDown, dt)
+  val r = decodeDrawStream(stream)
+  when (r) {
+    is Ok -> r.value.len
+    is Err -> 0u64
+  }
+}

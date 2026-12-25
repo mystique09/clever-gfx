@@ -1,0 +1,323 @@
+package clever_gfx
+
+import std.math.*
+
+// 2D math primitives: Vec2, Rect, Color (RGBA8 + float/premultiply/lerp),
+// Transform2D, and Camera2D (world/screen conversion, viewport culling, smooth follow).
+
+// ---- Scalar F32 helpers -------------------------------------------------------------------
+
+fun absF32(v: F32): F32 = if (v < 0.0f32) { -v } else { v }
+
+fun minF32(a: F32, b: F32): F32 = if (a <= b) { a } else { b }
+
+fun maxF32(a: F32, b: F32): F32 = if (a >= b) { a } else { b }
+
+fun clampF32(v: F32, lo: F32, hi: F32): F32 =
+  if (v < lo) { lo } else if (v > hi) { hi } else { v }
+
+fun lerpF32(a: F32, b: F32, t: F32): F32 = a + (b - a) * t
+
+fun approxEqF32(a: F32, b: F32, eps: F32): Bool = absF32(a - b) <= eps
+
+// ---- Vec2 ---------------------------------------------------------------------------------
+
+data Vec2(val x: F32, val y: F32)
+
+impl Eq for Vec2 {
+  fun eq(&this, other: &Vec2): Bool =
+    this.x.toBits() == other.x.toBits() && this.y.toBits() == other.y.toBits()
+}
+
+fun vec2(x: F32, y: F32): Vec2 = Vec2(x, y)
+
+fun vec2Zero(): Vec2 = Vec2(0.0f32, 0.0f32)
+
+fun vec2One(): Vec2 = Vec2(1.0f32, 1.0f32)
+
+fun Vec2.add(&this, other: Vec2): Vec2 = Vec2(this.x + other.x, this.y + other.y)
+
+fun Vec2.sub(&this, other: Vec2): Vec2 = Vec2(this.x - other.x, this.y - other.y)
+
+fun Vec2.scale(&this, s: F32): Vec2 = Vec2(this.x * s, this.y * s)
+
+fun Vec2.mul(&this, other: Vec2): Vec2 = Vec2(this.x * other.x, this.y * other.y)
+
+fun Vec2.neg(&this): Vec2 = Vec2(-this.x, -this.y)
+
+fun Vec2.dot(&this, other: Vec2): F32 = this.x * other.x + this.y * other.y
+
+fun Vec2.cross(&this, other: Vec2): F32 = this.x * other.y - this.y * other.x
+
+fun Vec2.lenSq(&this): F32 = this.x * this.x + this.y * this.y
+
+fun Vec2.len(&this): F32 = this.lenSq().sqrt()
+
+fun Vec2.distSq(&this, other: Vec2): F32 = this.sub(other).lenSq()
+
+fun Vec2.dist(&this, other: Vec2): F32 = this.distSq(other).sqrt()
+
+fun Vec2.normalize(&this): Vec2 {
+  val l = this.len()
+  if (l <= 0.000001f32) { return vec2Zero() }
+  Vec2(this.x / l, this.y / l)
+}
+
+fun Vec2.lerp(&this, other: Vec2, t: F32): Vec2 =
+  Vec2(lerpF32(this.x, other.x, t), lerpF32(this.y, other.y, t))
+
+fun Vec2.rotate(&this, radians: F32): Vec2 {
+  val c = radians.cos()
+  val s = radians.sin()
+  Vec2(this.x * c - this.y * s, this.x * s + this.y * c)
+}
+
+fun Vec2.perp(&this): Vec2 = Vec2(-this.y, this.x)
+
+fun Vec2.clampLen(&this, maxLen: F32): Vec2 {
+  if (maxLen <= 0.0f32) { return vec2Zero() }
+  val lsq = this.lenSq()
+  if (lsq <= maxLen * maxLen) { return Vec2(this.x, this.y) }
+  val l = lsq.sqrt()
+  if (l <= 0.000001f32) { return vec2Zero() }
+  val s = maxLen / l
+  Vec2(this.x * s, this.y * s)
+}
+
+fun Vec2.approxEq(&this, other: Vec2, eps: F32): Bool =
+  approxEqF32(this.x, other.x, eps) && approxEqF32(this.y, other.y, eps)
+
+// ---- Rect ---------------------------------------------------------------------------------
+
+data Rect(val x: F32, val y: F32, val w: F32, val h: F32)
+
+impl Eq for Rect {
+  fun eq(&this, other: &Rect): Bool =
+    this.x.toBits() == other.x.toBits() &&
+      this.y.toBits() == other.y.toBits() &&
+      this.w.toBits() == other.w.toBits() &&
+      this.h.toBits() == other.h.toBits()
+}
+
+fun rect(x: F32, y: F32, w: F32, h: F32): Rect = Rect(x, y, w, h)
+
+fun Rect.right(&this): F32 = this.x + this.w
+
+fun Rect.bottom(&this): F32 = this.y + this.h
+
+fun Rect.center(&this): Vec2 = Vec2(this.x + this.w * 0.5f32, this.y + this.h * 0.5f32)
+
+fun Rect.isEmpty(&this): Bool = this.w <= 0.0f32 || this.h <= 0.0f32
+
+fun Rect.containsPoint(&this, p: Vec2): Bool =
+  if (this.isEmpty()) {
+    false
+  } else {
+    p.x >= this.x && p.x <= this.x + this.w && p.y >= this.y && p.y <= this.y + this.h
+  }
+
+fun Rect.intersects(&this, other: &Rect): Bool =
+  if (this.isEmpty() || other.isEmpty()) {
+    false
+  } else {
+    this.x < other.x + other.w &&
+      this.x + this.w > other.x &&
+      this.y < other.y + other.h &&
+      this.y + this.h > other.y
+  }
+
+fun Rect.intersection(&this, other: &Rect): Rect? {
+  if (!this.intersects(other)) { return null }
+  val nx = maxF32(this.x, other.x)
+  val ny = maxF32(this.y, other.y)
+  val nr = minF32(this.x + this.w, other.x + other.w)
+  val nb = minF32(this.y + this.h, other.y + other.h)
+  if (nr <= nx || nb <= ny) { return null }
+  Rect(nx, ny, nr - nx, nb - ny)
+}
+
+fun Rect.union(&this, other: &Rect): Rect {
+  if (this.isEmpty()) { return Rect(other.x, other.y, other.w, other.h) }
+  if (other.isEmpty()) { return Rect(this.x, this.y, this.w, this.h) }
+  val nx = minF32(this.x, other.x)
+  val ny = minF32(this.y, other.y)
+  val nr = maxF32(this.x + this.w, other.x + other.w)
+  val nb = maxF32(this.y + this.h, other.y + other.h)
+  Rect(nx, ny, nr - nx, nb - ny)
+}
+
+fun Rect.inset(&this, pad: F32): Rect {
+  val nw = maxF32(0.0f32, this.w - pad * 2.0f32)
+  val nh = maxF32(0.0f32, this.h - pad * 2.0f32)
+  Rect(this.x + pad, this.y + pad, nw, nh)
+}
+
+fun Rect.translate(&this, delta: Vec2): Rect =
+  Rect(this.x + delta.x, this.y + delta.y, this.w, this.h)
+
+// ---- Color (RGBA8 packed as 0xRRGGBBAA) ---------------------------------------------------
+
+@derive(Eq)
+data Color(val r: U8, val g: U8, val b: U8, val a: U8)
+
+fun rgba(r: U8, g: U8, b: U8, a: U8): Color = Color(r, g, b, a)
+
+fun rgb(r: U8, g: U8, b: U8): Color = Color(r, g, b, 255u8)
+
+fun colorToRgbaU32(c: Color): U32 =
+  (c.r.toU32() << 24) | (c.g.toU32() << 16) | (c.b.toU32() << 8) | c.a.toU32()
+
+fun colorFromRgbaU32(packed: U32): Color =
+  Color(
+    ((packed >> 24) & 0xffu32).truncU8(),
+    ((packed >> 16) & 0xffu32).truncU8(),
+    ((packed >> 8) & 0xffu32).truncU8(),
+    (packed & 0xffu32).truncU8()
+  )
+
+fun Color.toRgbaU32(&this): U32 =
+  (this.r.toU32() << 24) | (this.g.toU32() << 16) | (this.b.toU32() << 8) | this.a.toU32()
+
+fun Color.withAlpha(&this, alpha: U8): Color = Color(this.r, this.g, this.b, alpha)
+
+private fun floatToU8(v: F32): U8 {
+  val c = clampF32(v, 0.0f32, 1.0f32)
+  val scaled = (c * 255.0f32 + 0.5f32).floor()
+  val n = clampF32(scaled, 0.0f32, 255.0f32).truncU32()
+  n.truncU8()
+}
+
+fun colorFromFloats(r: F32, g: F32, b: F32, a: F32): Color =
+  Color(floatToU8(r), floatToU8(g), floatToU8(b), floatToU8(a))
+
+fun Color.rF32(&this): F32 = this.r.toU32().toF32() / 255.0f32
+
+fun Color.gF32(&this): F32 = this.g.toU32().toF32() / 255.0f32
+
+fun Color.bF32(&this): F32 = this.b.toU32().toF32() / 255.0f32
+
+fun Color.aF32(&this): F32 = this.a.toU32().toF32() / 255.0f32
+
+private fun mulU8Norm(c: U8, a: U8): U8 {
+  val prod = c.toU32() * a.toU32() + 127u32
+  (prod / 255u32).truncU8()
+}
+
+fun Color.premultiply(&this): Color =
+  Color(
+    mulU8Norm(this.r, this.a),
+    mulU8Norm(this.g, this.a),
+    mulU8Norm(this.b, this.a),
+    this.a
+  )
+
+fun Color.lerp(&this, other: Color, t: F32): Color {
+  val k = clampF32(t, 0.0f32, 1.0f32)
+  val r = lerpF32(this.r.toU32().toF32(), other.r.toU32().toF32(), k)
+  val g = lerpF32(this.g.toU32().toF32(), other.g.toU32().toF32(), k)
+  val b = lerpF32(this.b.toU32().toF32(), other.b.toU32().toF32(), k)
+  val a = lerpF32(this.a.toU32().toF32(), other.a.toU32().toF32(), k)
+  Color(
+    clampF32((r + 0.5f32).floor(), 0.0f32, 255.0f32).truncU32().truncU8(),
+    clampF32((g + 0.5f32).floor(), 0.0f32, 255.0f32).truncU32().truncU8(),
+    clampF32((b + 0.5f32).floor(), 0.0f32, 255.0f32).truncU32().truncU8(),
+    clampF32((a + 0.5f32).floor(), 0.0f32, 255.0f32).truncU32().truncU8()
+  )
+}
+
+fun colorTransparent(): Color = Color(0u8, 0u8, 0u8, 0u8)
+fun colorBlack(): Color = Color(0u8, 0u8, 0u8, 255u8)
+fun colorWhite(): Color = Color(255u8, 255u8, 255u8, 255u8)
+fun colorRed(): Color = Color(220u8, 53u8, 69u8, 255u8)
+fun colorGreen(): Color = Color(46u8, 204u8, 113u8, 255u8)
+fun colorBlue(): Color = Color(52u8, 152u8, 219u8, 255u8)
+fun colorGold(): Color = Color(241u8, 196u8, 15u8, 255u8)
+fun colorCyan(): Color = Color(26u8, 188u8, 156u8, 255u8)
+
+// ---- Transform2D --------------------------------------------------------------------------
+
+data Transform2D(val pos: Vec2, val scale: Vec2, val rot: F32)
+
+impl Eq for Transform2D {
+  fun eq(&this, other: &Transform2D): Bool =
+    this.pos == other.pos &&
+      this.scale == other.scale &&
+      this.rot.toBits() == other.rot.toBits()
+}
+
+fun transformIdentity(): Transform2D = Transform2D(vec2Zero(), vec2One(), 0.0f32)
+
+fun Transform2D.applyPoint(&this, p: Vec2): Vec2 {
+  val scaled = Vec2(p.x * this.scale.x, p.y * this.scale.y)
+  scaled.rotate(this.rot).add(this.pos)
+}
+
+fun Transform2D.inversePoint(&this, p: Vec2): Vec2 {
+  val rel = p.sub(this.pos).rotate(-this.rot)
+  val sx = if (absF32(this.scale.x) <= 0.000001f32) { 0.0f32 } else { rel.x / this.scale.x }
+  val sy = if (absF32(this.scale.y) <= 0.000001f32) { 0.0f32 } else { rel.y / this.scale.y }
+  Vec2(sx, sy)
+}
+
+// ---- Camera2D -----------------------------------------------------------------------------
+
+data Camera2D(
+  val pos: Vec2,
+  val zoom: F32,
+  val rot: F32,
+  val viewportW: F32,
+  val viewportH: F32
+)
+
+impl Eq for Camera2D {
+  fun eq(&this, other: &Camera2D): Bool =
+    this.pos == other.pos &&
+      this.zoom.toBits() == other.zoom.toBits() &&
+      this.rot.toBits() == other.rot.toBits() &&
+      this.viewportW.toBits() == other.viewportW.toBits() &&
+      this.viewportH.toBits() == other.viewportH.toBits()
+}
+
+fun cameraDefault(viewportW: F32, viewportH: F32): Camera2D =
+  Camera2D(vec2Zero(), 1.0f32, 0.0f32, viewportW, viewportH)
+
+fun Camera2D.worldToScreen(&this, worldPos: Vec2): Vec2 {
+  val rel = worldPos.sub(this.pos)
+  val rotated = rel.rotate(-this.rot)
+  val scaled = rotated.scale(this.zoom)
+  Vec2(scaled.x + this.viewportW * 0.5f32, scaled.y + this.viewportH * 0.5f32)
+}
+
+fun Camera2D.screenToWorld(&this, screenPos: Vec2): Vec2 {
+  val z = if (absF32(this.zoom) <= 0.000001f32) { 1.0f32 } else { this.zoom }
+  val centered = Vec2(screenPos.x - this.viewportW * 0.5f32, screenPos.y - this.viewportH * 0.5f32)
+  val unscaled = Vec2(centered.x / z, centered.y / z)
+  val unrotated = unscaled.rotate(this.rot)
+  unrotated.add(this.pos)
+}
+
+// Axis-aligned bounding box of the visible viewport in world space.
+fun Camera2D.visibleWorldBounds(&this): Rect {
+  val c0 = this.screenToWorld(Vec2(0.0f32, 0.0f32))
+  val c1 = this.screenToWorld(Vec2(this.viewportW, 0.0f32))
+  val c2 = this.screenToWorld(Vec2(0.0f32, this.viewportH))
+  val c3 = this.screenToWorld(Vec2(this.viewportW, this.viewportH))
+  val minX = minF32(minF32(c0.x, c1.x), minF32(c2.x, c3.x))
+  val maxX = maxF32(maxF32(c0.x, c1.x), maxF32(c2.x, c3.x))
+  val minY = minF32(minF32(c0.y, c1.y), minF32(c2.y, c3.y))
+  val maxY = maxF32(maxF32(c0.y, c1.y), maxF32(c2.y, c3.y))
+  Rect(minX, minY, maxX - minX, maxY - minY)
+}
+
+fun Camera2D.isRectVisible(&this, worldRect: &Rect): Bool =
+  this.visibleWorldBounds().intersects(worldRect)
+
+// Smoothly approach `target` using frame-rate-independent damping (`speed` in 1/sec).
+fun Camera2D.followSmooth(&this, target: Vec2, speed: F32, dt: F32): Camera2D {
+  if (dt <= 0.0f32 || speed <= 0.0f32) {
+    return Camera2D(this.pos, this.zoom, this.rot, this.viewportW, this.viewportH)
+  }
+  val alpha = clampF32(1.0f32 - (-speed * dt).exp(), 0.0f32, 1.0f32)
+  val nextPos = this.pos.lerp(target, alpha)
+  Camera2D(nextPos, this.zoom, this.rot, this.viewportW, this.viewportH)
+}

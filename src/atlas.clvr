@@ -1,0 +1,209 @@
+package clever_gfx
+
+// Texture handles, sprite regions, named sprite atlas lookup, and frame-based 2D animation.
+
+const FLIP_NONE: U8 = 0u8
+const FLIP_X: U8 = 1u8
+const FLIP_Y: U8 = 2u8
+const FLIP_XY: U8 = 3u8
+
+fun makeFlipFlags(flipX: Bool, flipY: Bool): U8 {
+  var f = 0u8
+  if (flipX) { f = f | FLIP_X }
+  if (flipY) { f = f | FLIP_Y }
+  f
+}
+
+@derive(Eq)
+data TextureId(val id: U32)
+
+fun textureId(id: U32): TextureId = TextureId(id)
+
+// A sub-rectangle inside a texture atlas, with normalized pivot [0..1] and flip flags.
+data SpriteRegion(
+  val texId: TextureId,
+  val src: Rect,
+  val pivot: Vec2,
+  val flipFlags: U8
+)
+
+impl Eq for SpriteRegion {
+  fun eq(&this, other: &SpriteRegion): Bool =
+    this.texId == other.texId &&
+      this.src == other.src &&
+      this.pivot == other.pivot &&
+      this.flipFlags == other.flipFlags
+}
+
+fun spriteRegion(tex: TextureId, x: F32, y: F32, w: F32, h: F32): SpriteRegion =
+  SpriteRegion(tex, Rect(x, y, w, h), Vec2(0.0f32, 0.0f32), FLIP_NONE)
+
+fun SpriteRegion.withPivot(&this, px: F32, py: F32): SpriteRegion =
+  SpriteRegion(this.texId, this.src, Vec2(px, py), this.flipFlags)
+
+fun SpriteRegion.withFlip(&this, flipX: Bool, flipY: Bool): SpriteRegion =
+  SpriteRegion(this.texId, this.src, this.pivot, makeFlipFlags(flipX, flipY))
+
+fun SpriteRegion.isFlipX(&this): Bool = (this.flipFlags & FLIP_X) != 0u8
+
+fun SpriteRegion.isFlipY(&this): Bool = (this.flipFlags & FLIP_Y) != 0u8
+
+// ---- SpriteAtlas --------------------------------------------------------------------------
+
+data AtlasEntry(val name: String, val region: SpriteRegion)
+
+impl Eq for AtlasEntry {
+  fun eq(&this, other: &AtlasEntry): Bool =
+    this.name == other.name && this.region == other.region
+}
+
+data SpriteAtlas(val entries: Buf<AtlasEntry>)
+
+fun spriteAtlasNew(): SpriteAtlas = SpriteAtlas(Buf<AtlasEntry>())
+
+fun SpriteAtlas.len(&this): U64 = this.entries.len
+
+fun SpriteAtlas.add(&mut this, name: &String, region: SpriteRegion) {
+  var list = this.entries.share()
+  this = SpriteAtlas(Buf<AtlasEntry>())
+  for (i in 0u64 until list.len) {
+    if (list[i].name == name) {
+      list[i] = AtlasEntry(name.share(), region)
+      this = SpriteAtlas(list)
+      return
+    }
+  }
+  list.push(AtlasEntry(name.share(), region))
+  this = SpriteAtlas(list)
+}
+
+fun SpriteAtlas.get(&this, name: &String): SpriteRegion? {
+  for (i in 0u64 until this.entries.len) {
+    if (this.entries[i].name == name) {
+      return this.entries[i].region
+    }
+  }
+  null
+}
+
+fun SpriteAtlas.getByIndex(&this, idx: U64): SpriteRegion? {
+  if (idx >= this.entries.len) { return null }
+  this.entries[idx].region
+}
+
+// Register a uniform grid of sprites named "<prefix>_<index>" (row-major).
+fun SpriteAtlas.addGrid(
+  &mut this,
+  prefix: &String,
+  tex: TextureId,
+  cols: U32,
+  rows: U32,
+  cellW: F32,
+  cellH: F32
+) {
+  var idx = 0u64
+  for (r in 0u64 until rows.toU64()) {
+    for (c in 0u64 until cols.toU64()) {
+      val name = "${prefix}_${idx}"
+      val sx = c.truncU32().toF32() * cellW
+      val sy = r.truncU32().toF32() * cellH
+      this.add(name, spriteRegion(tex, sx, sy, cellW, cellH))
+      idx = idx + 1u64
+    }
+  }
+}
+
+// ---- AnimClip & AnimPlayer ----------------------------------------------------------------
+
+data AnimClip(val frames: Buf<SpriteRegion>, val fps: F32, val looping: Bool)
+
+fun animClipNew(frames: Buf<SpriteRegion>, fps: F32, looping: Bool): AnimClip =
+  AnimClip(frames, fps, looping)
+
+fun animClipFromStrip(
+  tex: TextureId,
+  startX: F32,
+  startY: F32,
+  frameW: F32,
+  frameH: F32,
+  frameCount: U32,
+  fps: F32,
+  looping: Bool
+): AnimClip {
+  var frames = Buf<SpriteRegion>()
+  for (i in 0u64 until frameCount.toU64()) {
+    val sx = startX + i.truncU32().toF32() * frameW
+    frames.push(spriteRegion(tex, sx, startY, frameW, frameH))
+  }
+  AnimClip(frames, fps, looping)
+}
+
+fun AnimClip.frameCount(&this): U64 = this.frames.len
+
+fun AnimClip.frameAt(&this, idx: U64): SpriteRegion? {
+  if (idx >= this.frames.len) { return null }
+  this.frames[idx]
+}
+
+data AnimPlayer(
+  val frameIndex: U64,
+  val elapsed: F32,
+  val playing: Bool,
+  val finished: Bool
+)
+
+impl Eq for AnimPlayer {
+  fun eq(&this, other: &AnimPlayer): Bool =
+    this.frameIndex == other.frameIndex &&
+      this.elapsed.toBits() == other.elapsed.toBits() &&
+      this.playing == other.playing &&
+      this.finished == other.finished
+}
+
+fun animPlayerNew(): AnimPlayer = AnimPlayer(0u64, 0.0f32, true, false)
+
+fun animPlayerPaused(): AnimPlayer = AnimPlayer(0u64, 0.0f32, false, false)
+
+fun AnimPlayer.reset(&this): AnimPlayer = AnimPlayer(0u64, 0.0f32, true, false)
+
+fun AnimPlayer.pause(&this): AnimPlayer =
+  AnimPlayer(this.frameIndex, this.elapsed, false, this.finished)
+
+fun AnimPlayer.resume(&this): AnimPlayer =
+  AnimPlayer(this.frameIndex, this.elapsed, true, this.finished)
+
+fun AnimPlayer.step(&this, clip: &AnimClip, dt: F32): AnimPlayer {
+  val n = clip.frames.len
+  if (n == 0u64 || !this.playing || dt <= 0.0f32 || clip.fps <= 0.0f32) {
+    return AnimPlayer(this.frameIndex, this.elapsed, this.playing, this.finished)
+  }
+  val frameDur = 1.0f32 / clip.fps
+  val totalTime = this.elapsed + dt
+  val stepsF = (totalTime / frameDur).floor()
+  val steps = if (stepsF < 0.0f32) {
+    0u64
+  } else if (stepsF > 1000000.0f32) {
+    1000000u64
+  } else {
+    stepsF.truncU64()
+  }
+  val rem = totalTime - steps.toF32() * frameDur
+
+  if (clip.looping) {
+    val nextIdx = (this.frameIndex + steps) % n
+    AnimPlayer(nextIdx, rem, true, false)
+  } else {
+    val lastIdx = n - 1u64
+    if (this.frameIndex >= lastIdx || steps >= (lastIdx - this.frameIndex)) {
+      AnimPlayer(lastIdx, 0.0f32, false, true)
+    } else {
+      AnimPlayer(this.frameIndex + steps, rem, true, false)
+    }
+  }
+}
+
+fun AnimPlayer.currentRegion(&this, clip: &AnimClip): SpriteRegion? {
+  if (clip.frames.len == 0u64) { return null }
+  val idx = if (this.frameIndex < clip.frames.len) { this.frameIndex } else { clip.frames.len - 1u64 }
+  clip.frames[idx]
+}

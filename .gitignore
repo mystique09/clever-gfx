@@ -1,0 +1,9 @@
+/build/
+/target/
+*.exe
+*.c
+*.o
+*.obj
+*.pdb
+*.wasm
+clever.lock

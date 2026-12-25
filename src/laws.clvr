@@ -1,0 +1,408 @@
+package clever_gfx
+
+// Comprehensive property-based and deterministic specification laws for clever_gfx.
+
+// ---- Scalar & Vec2 algebra laws -----------------------------------------------------------
+
+law vec2_add_commutative(ax: I16, ay: I16, bx: I16, by: I16): {
+  val a = vec2(ax.toF32(), ay.toF32())
+  val b = vec2(bx.toF32(), by.toF32())
+  a.add(b) == b.add(a)
+}
+
+law vec2_sub_add_inverse(ax: I16, ay: I16, bx: I16, by: I16): {
+  val a = vec2(ax.toF32() * 0.25f32, ay.toF32() * 0.25f32)
+  val b = vec2(bx.toF32() * 0.25f32, by.toF32() * 0.25f32)
+  a.add(b).sub(b).approxEq(a, 0.01f32)
+}
+
+law vec2_dot_symmetric(ax: I16, ay: I16, bx: I16, by: I16): {
+  val a = vec2(ax.toF32() * 0.125f32, ay.toF32() * 0.125f32)
+  val b = vec2(bx.toF32() * 0.125f32, by.toF32() * 0.125f32)
+  approxEqF32(a.dot(b), b.dot(a), 0.001f32)
+}
+
+law vec2_perp_orthogonal(ax: I16, ay: I16): {
+  val a = vec2(ax.toF32() * 0.25f32, ay.toF32() * 0.25f32)
+  approxEqF32(a.dot(a.perp()), 0.0f32, 0.001f32)
+}
+
+law vec2_rotate_preserves_length(ax: I8, ay: I8, deg: I8): {
+  val v = vec2(ax.toF32(), ay.toF32())
+  val rad = deg.toF32() * 0.017453292f32
+  val r = v.rotate(rad)
+  approxEqF32(v.len(), r.len(), 0.01f32)
+}
+
+law vec2_normalize_unit(): {
+  val v = vec2(3.0f32, 4.0f32).normalize()
+  approxEqF32(v.x, 0.6f32, 0.0001f32) &&
+    approxEqF32(v.y, 0.8f32, 0.0001f32) &&
+    approxEqF32(v.len(), 1.0f32, 0.0001f32)
+}
+
+// ---- Rect containment, intersection, union laws -------------------------------------------
+
+law rect_center_contained(x: I16, y: I16, w: U8, h: U8): {
+  val r = rect(x.toF32(), y.toF32(), (w.toU32() + 1u32).toF32(), (h.toU32() + 1u32).toF32())
+  r.containsPoint(r.center()) && !r.containsPoint(vec2(r.x - 1.0f32, r.y))
+}
+
+law rect_intersection_symmetric_and_bounded(): {
+  val a = rect(10.0f32, 20.0f32, 100.0f32, 80.0f32)
+  val b = rect(50.0f32, 40.0f32, 120.0f32, 90.0f32)
+  val ab = a.intersection(b)
+  val ba = b.intersection(a)
+  val ok = if (ab != null && ba != null) {
+    val ra: Rect = ab
+    val rb: Rect = ba
+    ra == rb &&
+      ra == rect(50.0f32, 40.0f32, 60.0f32, 60.0f32) &&
+      a.containsPoint(ra.center()) &&
+      b.containsPoint(ra.center())
+  } else {
+    false
+  }
+  a.intersects(b) && b.intersects(a) && ok
+}
+
+law rect_disjoint_no_intersection(): {
+  val a = rect(0.0f32, 0.0f32, 20.0f32, 20.0f32)
+  val b = rect(30.0f32, 30.0f32, 20.0f32, 20.0f32)
+  val inter = a.intersection(b)
+  !a.intersects(b) && inter == null
+}
+
+law rect_union_covers_both(): {
+  val a = rect(10.0f32, 10.0f32, 20.0f32, 20.0f32)
+  val b = rect(50.0f32, 60.0f32, 30.0f32, 10.0f32)
+  val u = a.union(b)
+  u == rect(10.0f32, 10.0f32, 70.0f32, 60.0f32) &&
+    u.containsPoint(a.center()) &&
+    u.containsPoint(b.center())
+}
+
+// ---- Color pack/unpack, float, premultiply, lerp laws -------------------------------------
+
+law color_rgba_u32_roundtrip(r: U8, g: U8, b: U8, a: U8): {
+  val c = rgba(r, g, b, a)
+  colorFromRgbaU32(c.toRgbaU32()) == c
+}
+
+law color_u32_to_color_roundtrip(packed: U32): {
+  colorFromRgbaU32(packed).toRgbaU32() == packed
+}
+
+law color_float_roundtrip(r: U8, g: U8, b: U8, a: U8): {
+  val c = rgba(r, g, b, a)
+  colorFromFloats(c.rF32(), c.gF32(), c.bF32(), c.aF32()) == c
+}
+
+law color_premultiply_invariants(r: U8, g: U8, b: U8, a: U8): {
+  val c = rgba(r, g, b, a)
+  val p = c.premultiply()
+  p.a == a && p.r <= a && p.g <= a && p.b <= a
+}
+
+law color_lerp_endpoints(r1: U8, g1: U8, b1: U8, r2: U8, g2: U8, b2: U8): {
+  val c1 = rgb(r1, g1, b1)
+  val c2 = rgb(r2, g2, b2)
+  c1.lerp(c2, 0.0f32) == c1 && c1.lerp(c2, 1.0f32) == c2
+}
+
+// ---- Transform2D & Camera2D laws ----------------------------------------------------------
+
+law transform2d_apply_inverse_roundtrip(px: I8, py: I8): {
+  val tr = Transform2D(vec2(120.0f32, -45.0f32), vec2(2.0f32, 1.5f32), 0.7f32)
+  val p = vec2(px.toF32(), py.toF32())
+  val q = tr.applyPoint(p)
+  val back = tr.inversePoint(q)
+  back.approxEq(p, 0.01f32)
+}
+
+law camera2d_world_screen_roundtrip(wx: I16, wy: I16, cx: I16, cy: I16): {
+  val cam = Camera2D(
+    vec2(cx.toF32() * 0.25f32, cy.toF32() * 0.25f32),
+    1.5f32,
+    0.0f32,
+    1280.0f32,
+    720.0f32
+  )
+  val p = vec2(wx.toF32() * 0.25f32, wy.toF32() * 0.25f32)
+  val s = cam.worldToScreen(p)
+  val back = cam.screenToWorld(s)
+  back.approxEq(p, 0.02f32)
+}
+
+law camera2d_rotated_world_screen_roundtrip(wx: I8, wy: I8, deg: I8): {
+  val cam = Camera2D(vec2(250.0f32, -120.0f32), 2.0f32, deg.toF32() * 0.017453292f32, 800.0f32, 600.0f32)
+  val p = vec2(wx.toF32() * 2.0f32, wy.toF32() * 2.0f32)
+  val s = cam.worldToScreen(p)
+  val back = cam.screenToWorld(s)
+  back.approxEq(p, 0.05f32)
+}
+
+law camera2d_culling_and_follow(): {
+  val cam = Camera2D(vec2(100.0f32, 100.0f32), 1.0f32, 0.0f32, 800.0f32, 600.0f32)
+  val visible = rect(90.0f32, 90.0f32, 32.0f32, 32.0f32)
+  val offscreen = rect(2000.0f32, 2000.0f32, 32.0f32, 32.0f32)
+  val moved = cam.followSmooth(vec2(300.0f32, 100.0f32), 5.0f32, 0.1f32)
+  cam.isRectVisible(visible) &&
+    !cam.isRectVisible(offscreen) &&
+    moved.pos.x > cam.pos.x &&
+    moved.pos.x < 300.0f32
+}
+
+// ---- DrawList binary codec roundtrip laws (all 13 opcodes) --------------------------------
+
+private fun checkSingleCmdRoundtrip(cmd: DrawCmd): Bool {
+  var dl = drawListNew()
+  dl.emitCmd(cmd)
+  val stream = dl.finish()
+  val r = decodeDrawStream(stream)
+  when (r) {
+    is Ok -> r.value.len == 1u64 && r.value[0u64] == cmd
+    is Err -> false
+  }
+}
+
+law cmd_clear_roundtrip(c: U32):
+  checkSingleCmdRoundtrip(DrawCmd.Clear(c))
+
+law cmd_push_pop_clip_roundtrip(): {
+  val c1 = DrawCmd.PushClip(12.5f32, 24.0f32, 320.0f32, 180.5f32)
+  val c2 = DrawCmd.PopClip
+  checkSingleCmdRoundtrip(c1) && checkSingleCmdRoundtrip(c2)
+}
+
+law cmd_camera_roundtrip(): {
+  val c1 = DrawCmd.SetCamera(128.0f32, -64.25f32, 1.75f32, 0.25f32)
+  val c2 = DrawCmd.ResetCamera
+  checkSingleCmdRoundtrip(c1) && checkSingleCmdRoundtrip(c2)
+}
+
+law cmd_rect_and_outline_roundtrip(rgbaVal: U32): {
+  val c1 = DrawCmd.Rect(10.0f32, 20.0f32, 150.0f32, 40.0f32, rgbaVal, 6.0f32)
+  val c2 = DrawCmd.RectOutline(10.0f32, 20.0f32, 150.0f32, 40.0f32, 2.5f32, rgbaVal, 6.0f32)
+  checkSingleCmdRoundtrip(c1) && checkSingleCmdRoundtrip(c2)
+}
+
+law cmd_circle_and_line_roundtrip(rgbaVal: U32): {
+  val c1 = DrawCmd.Circle(64.0f32, 96.0f32, 28.5f32, rgbaVal)
+  val c2 = DrawCmd.Line(0.0f32, 12.0f32, 400.0f32, 220.0f32, 3.0f32, rgbaVal)
+  checkSingleCmdRoundtrip(c1) && checkSingleCmdRoundtrip(c2)
+}
+
+law cmd_sprite_roundtrip(texId: U32, tint: U32, flipFlags: U8):
+  checkSingleCmdRoundtrip(
+    DrawCmd.Sprite(
+      texId,
+      0.0f32, 32.0f32, 32.0f32, 32.0f32,
+      100.0f32, 200.0f32, 64.0f32, 64.0f32,
+      0.5f32,
+      flipFlags,
+      tint
+    )
+  )
+
+law cmd_text_roundtrip(align: U8, rgbaVal: U32):
+  checkSingleCmdRoundtrip(
+    DrawCmd.Text(42.5f32, 88.0f32, 16.0f32, align, rgbaVal, "CleverGfx HUD HP 1250/1500")
+  )
+
+law cmd_audio_roundtrip(soundId: U32, loopFlag: Bool): {
+  val c1 = DrawCmd.AudioPlay(soundId, 0.85f32, loopFlag)
+  val c2 = DrawCmd.AudioStop(soundId)
+  checkSingleCmdRoundtrip(c1) && checkSingleCmdRoundtrip(c2)
+}
+
+law cmd_all_opcodes_multi_stream_roundtrip(): {
+  var dl = drawListNew()
+  dl.emitClear(rgb(18u8, 22u8, 34u8))
+  dl.emitSetCameraRaw(100.0f32, 50.0f32, 2.0f32, 0.1f32)
+  dl.emitPushClip(rect(0.0f32, 0.0f32, 640.0f32, 360.0f32))
+  dl.emitRect(rect(5.0f32, 5.0f32, 50.0f32, 20.0f32), colorRed(), 4.0f32)
+  dl.emitRectOutline(rect(5.0f32, 5.0f32, 50.0f32, 20.0f32), 2.0f32, colorWhite(), 4.0f32)
+  dl.emitCircle(30.0f32, 30.0f32, 12.0f32, colorGold())
+  dl.emitLine(vec2(1.0f32, 2.0f32), vec2(99.0f32, 88.0f32), 1.5f32, colorCyan())
+  dl.emitSpriteRaw(7u32, rect(0.0f32, 0.0f32, 16.0f32, 16.0f32), rect(10.0f32, 10.0f32, 32.0f32, 32.0f32), 0.0f32, FLIP_X, colorWhite())
+  dl.emitText(10.0f32, 40.0f32, 14.0f32, ALIGN_CENTER, colorWhite(), "LVL 99")
+  dl.emitPopClip()
+  dl.emitResetCamera()
+  dl.emitAudioPlay(42u32, 0.75f32, false)
+  dl.emitAudioStop(10u32)
+
+  val stream = dl.finish()
+  val r = decodeDrawStream(stream)
+  when (r) {
+    is Ok -> r.value.len == 13u64 && dl.cmdCount() == 13u32
+    is Err -> false
+  }
+}
+
+law cmd_decode_rejects_bad_magic_and_truncation(): {
+  val badMagic = b"NOPE\x01\x00\x00\x00\x00\x00\x00\x00"
+  val r1 = decodeDrawStream(badMagic)
+  val r2 = decodeDrawStream(b"CGFX")
+  val badOk = when (r1) { is Err -> true; is Ok -> false }
+  val truncOk = when (r2) { is Err -> true; is Ok -> false }
+  badOk && truncOk
+}
+
+law draw_queue_z_layer_stable_sort(): {
+  var q = drawQueueNew()
+  // Push out-of-order Z layers, including duplicate layer 0 to prove stability!
+  q.push(10i32, DrawCmd.Clear(10u32))
+  q.push(0i32, DrawCmd.Clear(100u32))
+  q.push(-5i32, DrawCmd.Clear(1u32))
+  q.push(0i32, DrawCmd.Clear(200u32))
+  q.push(0i32, DrawCmd.Clear(300u32))
+  q.push(5i32, DrawCmd.Clear(5u32))
+
+  var dl = drawListNew()
+  q.flushTo(dl)
+  val r = decodeDrawStream(dl.finish())
+  when (r) {
+    is Ok ->
+      r.value.len == 6u64 &&
+        r.value[0u64] == DrawCmd.Clear(1u32) &&
+        r.value[1u64] == DrawCmd.Clear(100u32) &&
+        r.value[2u64] == DrawCmd.Clear(200u32) &&
+        r.value[3u64] == DrawCmd.Clear(300u32) &&
+        r.value[4u64] == DrawCmd.Clear(5u32) &&
+        r.value[5u64] == DrawCmd.Clear(10u32)
+    is Err -> false
+  }
+}
+
+// ---- InputState edge tracking & INP1 binary packet codec laws -----------------------------
+
+law input_edge_detection(): {
+  val f0 = inputEmpty()
+  var k1 = Buf<U16>()
+  k1.push(KEY_SPACE)
+  k1.push(KEY_W)
+  val f1 = f0.advanceFrame(k1, 100.0f32, 50.0f32, MOUSE_BIT_LEFT, 0.0f32, 1.0f32, Buf<TouchPoint>(), Buf<U32>())
+
+  // Frame 2: SPACE still held, W released, D newly pressed; left mouse released
+  var k2 = Buf<U16>()
+  k2.push(KEY_SPACE)
+  k2.push(KEY_D)
+  val f2 = f1.advanceFrame(k2, 125.0f32, 60.0f32, 0u8, 0.0f32, 0.0f32, Buf<TouchPoint>(), Buf<U32>())
+
+  val ok1 = f1.isKeyDown(KEY_SPACE) &&
+    f1.isKeyJustPressed(KEY_SPACE) &&
+    !f1.isKeyJustReleased(KEY_SPACE) &&
+    f1.isMouseJustPressed(MOUSE_LEFT)
+
+  val ok2 = f2.isKeyDown(KEY_SPACE) &&
+    !f2.isKeyJustPressed(KEY_SPACE) &&
+    !f2.isKeyDown(KEY_W) &&
+    f2.isKeyJustReleased(KEY_W) &&
+    f2.isKeyJustPressed(KEY_D) &&
+    f2.isMouseJustReleased(MOUSE_LEFT) &&
+    f2.mouseDelta().approxEq(vec2(25.0f32, 10.0f32), 0.001f32)
+
+  ok1 && ok2
+}
+
+law input_packet_binary_roundtrip(): {
+  var keys = Buf<U16>()
+  keys.push(KEY_A)
+  keys.push(KEY_SPACE)
+  var touches = Buf<TouchPoint>()
+  touches.push(TouchPoint(1u32, 240.5f32, 310.25f32, TOUCH_MOVE))
+  var textQ = Buf<U32>()
+  textQ.push(72u32)
+  textQ.push(105u32)
+
+  val st = inputEmpty().advanceFrame(keys, 320.0f32, 180.0f32, MOUSE_BIT_LEFT | MOUSE_BIT_RIGHT, 0.0f32, -2.0f32, touches, textQ)
+  val pkt = encodeInputPacket(st)
+  val r = decodeInputPacket(inputEmpty(), pkt)
+  when (r) {
+    is Ok ->
+      r.value.isKeyJustPressed(KEY_A) &&
+        r.value.isKeyJustPressed(KEY_SPACE) &&
+        r.value.isMouseDown(MOUSE_LEFT) &&
+        r.value.isMouseDown(MOUSE_RIGHT) &&
+        !r.value.isMouseDown(MOUSE_MIDDLE) &&
+        r.value.mousePos() == vec2(320.0f32, 180.0f32) &&
+        r.value.touches.len == 1u64 &&
+        r.value.touches[0u64] == TouchPoint(1u32, 240.5f32, 310.25f32, TOUCH_MOVE) &&
+        r.value.textQueue.len == 2u64 &&
+        r.value.textQueue[0u64] == 72u32 &&
+        r.value.textQueue[1u64] == 105u32
+    is Err -> false
+  }
+}
+
+// ---- SpriteAtlas & AnimPlayer laws --------------------------------------------------------
+
+law atlas_lookup_and_grid(): {
+  var atlas = spriteAtlasNew()
+  val tex = textureId(1u32)
+  atlas.addGrid("hero", tex, 2u32, 2u32, 32.0f32, 32.0f32)
+  val r0 = atlas.get("hero_0")
+  val r3 = atlas.get("hero_3")
+  val miss = atlas.get("missing")
+  val ok0 = if (r0 != null) { r0.src == rect(0.0f32, 0.0f32, 32.0f32, 32.0f32) } else { false }
+  val ok3 = if (r3 != null) { r3.src == rect(32.0f32, 32.0f32, 32.0f32, 32.0f32) } else { false }
+  atlas.len() == 4u64 && ok0 && ok3 && miss == null
+}
+
+law anim_player_looping_wraps(): {
+  val clip = animClipFromStrip(textureId(2u32), 0.0f32, 0.0f32, 32.0f32, 32.0f32, 4u32, 10.0f32, true)
+  val p0 = animPlayerNew()
+  // 0.1s per frame: advancing 0.65s advances 6 frames -> 6 % 4 == 2, elapsed ~ 0.05
+  val p1 = p0.step(clip, 0.65f32)
+  val cur = p1.currentRegion(clip)
+  val curOk = if (cur != null) { cur.src.x == 64.0f32 } else { false }
+  p1.frameIndex == 2u64 && p1.playing && !p1.finished && curOk
+}
+
+law anim_player_oneshot_clamps_to_last(): {
+  val clip = animClipFromStrip(textureId(3u32), 0.0f32, 0.0f32, 16.0f32, 16.0f32, 3u32, 10.0f32, false)
+  val p0 = animPlayerNew()
+  val p1 = p0.step(clip, 0.15f32) // frame 1
+  val p2 = p1.step(clip, 1.0f32)  // past end -> clamped to frame 2, finished = true
+  p1.frameIndex == 1u64 && !p1.finished && p2.frameIndex == 2u64 && p2.finished && !p2.playing
+}
+
+// ---- Immediate-mode UI laws ---------------------------------------------------------------
+
+law ui_button_hit_testing(): {
+  val ui = uiContextNew(1280.0f32, 720.0f32)
+  val btn = rect(100.0f32, 100.0f32, 120.0f32, 40.0f32)
+  var dl = drawListNew()
+
+  val insideClick = inputFromMouse(150.0f32, 120.0f32, true, false)
+  val insideHover = inputFromMouse(150.0f32, 120.0f32, false, false)
+  val insideHeld = inputFromMouse(150.0f32, 120.0f32, true, true)
+  val outsideClick = inputFromMouse(10.0f32, 10.0f32, true, false)
+
+  val c1 = uiButton(dl, ui, insideClick, btn, "PLAY")
+  val c2 = uiButton(dl, ui, insideHover, btn, "PLAY")
+  val c3 = uiButton(dl, ui, insideHeld, btn, "PLAY")
+  val c4 = uiButton(dl, ui, outsideClick, btn, "PLAY")
+
+  c1 && !c2 && !c3 && !c4 && dl.cmdCount() == 12u32
+}
+
+law ui_slot_grid_hit_index(): {
+  val ui = uiContextNew(1280.0f32, 720.0f32)
+  var dl = drawListNew()
+  // 4x2 grid starting at (100, 200), slotSize=48, gap=8 => step=56.
+  // Slot index 5 is row=1, col=1 => x in [156, 204], y in [256, 304].
+  val inp = inputFromMouse(175.0f32, 275.0f32, true, false)
+  val res = uiSlotGrid(dl, ui, inp, vec2(100.0f32, 200.0f32), 4u32, 2u32, 48.0f32, 8.0f32, 0i32)
+  res.hoveredIndex == 5i32 && res.clickedIndex == 5i32
+}
+
+law ui_tooltip_clamped_to_viewport(ax: I16, ay: I16): {
+  val ui = uiContextNew(800.0f32, 600.0f32)
+  val box = uiTooltipRect(ui, vec2(ax.toF32(), ay.toF32()), 220.0f32, 64.0f32, 8.0f32)
+  box.x >= 8.0f32 &&
+    box.y >= 8.0f32 &&
+    box.x + box.w <= 792.0f32 &&
+    box.y + box.h <= 592.0f32
+}

@@ -1,0 +1,823 @@
+package clever_gfx
+
+import std.strings.fromUtf8Lossy
+
+// Compact little-endian binary command buffer (`DrawList`), lossless decoder (`decodeDrawCmd` /
+// `decodeDrawStream`), audio command queue (`AudioQueue`), and stable Z-layer sorter (`DrawQueue`).
+//
+// Stream header (12 bytes):
+//   [0..4)  magic    = "CGFX" (0x43, 0x47, 0x46, 0x58 => LE U32 0x58464743)
+//   [4..6)  version  = 1 (U16 LE)
+//   [6..8)  reserved = 0 (U16 LE)
+//   [8..12) cmdCount = U32 LE
+
+const CGFX_MAGIC: U32 = 0x58464743u32 // "CGFX" in little-endian bytes
+const CGFX_VERSION: U16 = 1u16
+const CGFX_HEADER_LEN: U64 = 12u64
+
+// Draw & audio command opcodes
+const CMD_CLEAR: U8 = 1u8
+const CMD_PUSH_CLIP: U8 = 2u8
+const CMD_POP_CLIP: U8 = 3u8
+const CMD_SET_CAMERA: U8 = 4u8
+const CMD_RESET_CAMERA: U8 = 5u8
+const CMD_RECT: U8 = 6u8
+const CMD_RECT_OUTLINE: U8 = 7u8
+const CMD_CIRCLE: U8 = 8u8
+const CMD_LINE: U8 = 9u8
+const CMD_SPRITE: U8 = 10u8
+const CMD_TEXT: U8 = 11u8
+const CMD_AUDIO_PLAY: U8 = 12u8
+const CMD_AUDIO_STOP: U8 = 13u8
+
+// Text horizontal alignment constants
+const ALIGN_LEFT: U8 = 0u8
+const ALIGN_CENTER: U8 = 1u8
+const ALIGN_RIGHT: U8 = 2u8
+
+// ---- Little-endian binary codec helpers (shared across package) ---------------------------
+
+fun writeU16Le(out: &mut Buf<U8>, v: U16) {
+  out.push((v & 0xffu16).truncU8())
+  out.push((v >> 8).truncU8())
+}
+
+fun writeU32Le(out: &mut Buf<U8>, v: U32) {
+  out.push((v & 0xffu32).truncU8())
+  out.push(((v >> 8) & 0xffu32).truncU8())
+  out.push(((v >> 16) & 0xffu32).truncU8())
+  out.push((v >> 24).truncU8())
+}
+
+fun writeF32Le(out: &mut Buf<U8>, v: F32) {
+  writeU32Le(out, v.toBits())
+}
+
+fun hasBytesAt(b: &Bytes, pos: U64, need: U64): Bool =
+  pos <= b.len && (b.len - pos) >= need
+
+fun readU16Le(b: &Bytes, pos: U64): U16
+  requires pos <= b.len && (b.len - pos) >= 2u64
+{
+  b[pos].toU16() | (b[pos + 1u64].toU16() << 8)
+}
+
+fun readU32Le(b: &Bytes, pos: U64): U32
+  requires pos <= b.len && (b.len - pos) >= 4u64
+{
+  b[pos].toU32() |
+    (b[pos + 1u64].toU32() << 8) |
+    (b[pos + 2u64].toU32() << 16) |
+    (b[pos + 3u64].toU32() << 24)
+}
+
+fun readF32Le(b: &Bytes, pos: U64): F32
+  requires pos <= b.len && (b.len - pos) >= 4u64
+{
+  F32.fromBits(readU32Le(b, pos))
+}
+
+fun copySliceBytes(b: &Bytes, from: U64, to: U64): Bytes {
+  val cap = if (to > from) { to - from } else { 0u64 }
+  var out = Bytes.withCapacity(cap)
+  var i = from
+  while (i < to && i < b.len) decreases (b.len - i) {
+    out.push(b[i])
+    i = i + 1u64
+  }
+  out
+}
+
+// ---- DrawCmd AST (exact 1:1 mirror of binary wire format) ---------------------------------
+
+enum DrawCmd {
+  Clear(val rgba: U32),
+  PushClip(val x: F32, val y: F32, val w: F32, val h: F32),
+  PopClip,
+  SetCamera(val cx: F32, val cy: F32, val zoom: F32, val rot: F32),
+  ResetCamera,
+  Rect(val x: F32, val y: F32, val w: F32, val h: F32, val rgba: U32, val radius: F32),
+  RectOutline(
+    val x: F32,
+    val y: F32,
+    val w: F32,
+    val h: F32,
+    val thickness: F32,
+    val rgba: U32,
+    val radius: F32
+  ),
+  Circle(val cx: F32, val cy: F32, val r: F32, val rgba: U32),
+  Line(val x1: F32, val y1: F32, val x2: F32, val y2: F32, val thickness: F32, val rgba: U32),
+  Sprite(
+    val texId: U32,
+    val sx: F32,
+    val sy: F32,
+    val sw: F32,
+    val sh: F32,
+    val dx: F32,
+    val dy: F32,
+    val dw: F32,
+    val dh: F32,
+    val rot: F32,
+    val flipFlags: U8,
+    val tintRgba: U32
+  ),
+  Text(val x: F32, val y: F32, val fontSize: F32, val align: U8, val rgba: U32, val text: String),
+  AudioPlay(val soundId: U32, val volume: F32, val loopFlag: Bool),
+  AudioStop(val soundId: U32)
+}
+
+impl Eq for DrawCmd {
+  fun eq(&this, other: &DrawCmd): Bool = when (this) {
+    is DrawCmd.Clear -> when (other) {
+      is DrawCmd.Clear -> this.rgba == other.rgba
+      else -> false
+    }
+    is DrawCmd.PushClip -> when (other) {
+      is DrawCmd.PushClip ->
+        this.x.toBits() == other.x.toBits() &&
+          this.y.toBits() == other.y.toBits() &&
+          this.w.toBits() == other.w.toBits() &&
+          this.h.toBits() == other.h.toBits()
+      else -> false
+    }
+    is DrawCmd.PopClip -> when (other) {
+      is DrawCmd.PopClip -> true
+      else -> false
+    }
+    is DrawCmd.SetCamera -> when (other) {
+      is DrawCmd.SetCamera ->
+        this.cx.toBits() == other.cx.toBits() &&
+          this.cy.toBits() == other.cy.toBits() &&
+          this.zoom.toBits() == other.zoom.toBits() &&
+          this.rot.toBits() == other.rot.toBits()
+      else -> false
+    }
+    is DrawCmd.ResetCamera -> when (other) {
+      is DrawCmd.ResetCamera -> true
+      else -> false
+    }
+    is DrawCmd.Rect -> when (other) {
+      is DrawCmd.Rect ->
+        this.x.toBits() == other.x.toBits() &&
+          this.y.toBits() == other.y.toBits() &&
+          this.w.toBits() == other.w.toBits() &&
+          this.h.toBits() == other.h.toBits() &&
+          this.rgba == other.rgba &&
+          this.radius.toBits() == other.radius.toBits()
+      else -> false
+    }
+    is DrawCmd.RectOutline -> when (other) {
+      is DrawCmd.RectOutline ->
+        this.x.toBits() == other.x.toBits() &&
+          this.y.toBits() == other.y.toBits() &&
+          this.w.toBits() == other.w.toBits() &&
+          this.h.toBits() == other.h.toBits() &&
+          this.thickness.toBits() == other.thickness.toBits() &&
+          this.rgba == other.rgba &&
+          this.radius.toBits() == other.radius.toBits()
+      else -> false
+    }
+    is DrawCmd.Circle -> when (other) {
+      is DrawCmd.Circle ->
+        this.cx.toBits() == other.cx.toBits() &&
+          this.cy.toBits() == other.cy.toBits() &&
+          this.r.toBits() == other.r.toBits() &&
+          this.rgba == other.rgba
+      else -> false
+    }
+    is DrawCmd.Line -> when (other) {
+      is DrawCmd.Line ->
+        this.x1.toBits() == other.x1.toBits() &&
+          this.y1.toBits() == other.y1.toBits() &&
+          this.x2.toBits() == other.x2.toBits() &&
+          this.y2.toBits() == other.y2.toBits() &&
+          this.thickness.toBits() == other.thickness.toBits() &&
+          this.rgba == other.rgba
+      else -> false
+    }
+    is DrawCmd.Sprite -> when (other) {
+      is DrawCmd.Sprite ->
+        this.texId == other.texId &&
+          this.sx.toBits() == other.sx.toBits() &&
+          this.sy.toBits() == other.sy.toBits() &&
+          this.sw.toBits() == other.sw.toBits() &&
+          this.sh.toBits() == other.sh.toBits() &&
+          this.dx.toBits() == other.dx.toBits() &&
+          this.dy.toBits() == other.dy.toBits() &&
+          this.dw.toBits() == other.dw.toBits() &&
+          this.dh.toBits() == other.dh.toBits() &&
+          this.rot.toBits() == other.rot.toBits() &&
+          this.flipFlags == other.flipFlags &&
+          this.tintRgba == other.tintRgba
+      else -> false
+    }
+    is DrawCmd.Text -> when (other) {
+      is DrawCmd.Text ->
+        this.x.toBits() == other.x.toBits() &&
+          this.y.toBits() == other.y.toBits() &&
+          this.fontSize.toBits() == other.fontSize.toBits() &&
+          this.align == other.align &&
+          this.rgba == other.rgba &&
+          this.text == other.text
+      else -> false
+    }
+    is DrawCmd.AudioPlay -> when (other) {
+      is DrawCmd.AudioPlay ->
+        this.soundId == other.soundId &&
+          this.volume.toBits() == other.volume.toBits() &&
+          this.loopFlag == other.loopFlag
+      else -> false
+    }
+    is DrawCmd.AudioStop -> when (other) {
+      is DrawCmd.AudioStop -> this.soundId == other.soundId
+      else -> false
+    }
+  }
+}
+
+// ---- DrawList (compact binary command buffer builder) -------------------------------------
+
+data DrawList(val buf: Buf<U8>, val count: U32)
+
+fun drawListNew(): DrawList = DrawList(Bytes.withCapacity(256u64), 0u32)
+
+fun drawListWithCapacity(cap: U64): DrawList = DrawList(Bytes.withCapacity(cap), 0u32)
+
+fun DrawList.clear(&mut this) {
+  var b = this.buf.share()
+  this = DrawList(Bytes(), 0u32)
+  b.clear()
+  this = DrawList(b, 0u32)
+}
+
+fun DrawList.cmdCount(&this): U32 = this.count
+
+fun DrawList.byteLen(&this): U64 = this.buf.len
+
+fun DrawList.emitClear(&mut this, color: Color) {
+  this.emitClearRgba(color.toRgbaU32())
+}
+
+fun DrawList.emitClearRgba(&mut this, rgbaVal: U32) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_CLEAR)
+  writeU32Le(b, rgbaVal)
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitPushClip(&mut this, r: Rect) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_PUSH_CLIP)
+  writeF32Le(b, r.x)
+  writeF32Le(b, r.y)
+  writeF32Le(b, r.w)
+  writeF32Le(b, r.h)
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitPopClip(&mut this) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_POP_CLIP)
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitSetCamera(&mut this, cam: &Camera2D) {
+  this.emitSetCameraRaw(cam.pos.x, cam.pos.y, cam.zoom, cam.rot)
+}
+
+fun DrawList.emitSetCameraRaw(&mut this, cx: F32, cy: F32, zoom: F32, rot: F32) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_SET_CAMERA)
+  writeF32Le(b, cx)
+  writeF32Le(b, cy)
+  writeF32Le(b, zoom)
+  writeF32Le(b, rot)
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitResetCamera(&mut this) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_RESET_CAMERA)
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitRect(&mut this, r: Rect, color: Color, radius: F32) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_RECT)
+  writeF32Le(b, r.x)
+  writeF32Le(b, r.y)
+  writeF32Le(b, r.w)
+  writeF32Le(b, r.h)
+  writeU32Le(b, color.toRgbaU32())
+  writeF32Le(b, radius)
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitRectOutline(&mut this, r: Rect, thickness: F32, color: Color, radius: F32) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_RECT_OUTLINE)
+  writeF32Le(b, r.x)
+  writeF32Le(b, r.y)
+  writeF32Le(b, r.w)
+  writeF32Le(b, r.h)
+  writeF32Le(b, thickness)
+  writeU32Le(b, color.toRgbaU32())
+  writeF32Le(b, radius)
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitCircle(&mut this, cx: F32, cy: F32, radius: F32, color: Color) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_CIRCLE)
+  writeF32Le(b, cx)
+  writeF32Le(b, cy)
+  writeF32Le(b, radius)
+  writeU32Le(b, color.toRgbaU32())
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitLine(&mut this, p1: Vec2, p2: Vec2, thickness: F32, color: Color) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_LINE)
+  writeF32Le(b, p1.x)
+  writeF32Le(b, p1.y)
+  writeF32Le(b, p2.x)
+  writeF32Le(b, p2.y)
+  writeF32Le(b, thickness)
+  writeU32Le(b, color.toRgbaU32())
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitSpriteRaw(
+  &mut this,
+  texId: U32,
+  src: Rect,
+  dst: Rect,
+  rot: F32,
+  flipFlags: U8,
+  tint: Color
+) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_SPRITE)
+  writeU32Le(b, texId)
+  writeF32Le(b, src.x)
+  writeF32Le(b, src.y)
+  writeF32Le(b, src.w)
+  writeF32Le(b, src.h)
+  writeF32Le(b, dst.x)
+  writeF32Le(b, dst.y)
+  writeF32Le(b, dst.w)
+  writeF32Le(b, dst.h)
+  writeF32Le(b, rot)
+  b.push(flipFlags)
+  writeU32Le(b, tint.toRgbaU32())
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitSprite(&mut this, region: &SpriteRegion, dst: Rect, rot: F32, tint: Color) {
+  val ox = dst.x - region.pivot.x * dst.w
+  val oy = dst.y - region.pivot.y * dst.h
+  this.emitSpriteRaw(
+    region.texId.id,
+    region.src,
+    Rect(ox, oy, dst.w, dst.h),
+    rot,
+    region.flipFlags,
+    tint
+  )
+}
+
+fun DrawList.emitText(&mut this, x: F32, y: F32, fontSize: F32, align: U8, color: Color, text: &String) {
+  val utf8 = text.utf8
+  val clampedLen = if (utf8.len > 65535u64) { 65535u64 } else { utf8.len }
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_TEXT)
+  writeF32Le(b, x)
+  writeF32Le(b, y)
+  writeF32Le(b, fontSize)
+  b.push(align)
+  writeU32Le(b, color.toRgbaU32())
+  writeU16Le(b, clampedLen.truncU16())
+  if (clampedLen == utf8.len) {
+    b.append(utf8)
+  } else {
+    b.append(copySliceBytes(utf8, 0u64, clampedLen))
+  }
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitAudioPlay(&mut this, soundId: U32, volume: F32, loopFlag: Bool) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_AUDIO_PLAY)
+  writeU32Le(b, soundId)
+  writeF32Le(b, volume)
+  b.push(if (loopFlag) { 1u8 } else { 0u8 })
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitAudioStop(&mut this, soundId: U32) {
+  var b = this.buf.share()
+  val c = this.count
+  this = DrawList(Bytes(), c)
+  b.push(CMD_AUDIO_STOP)
+  writeU32Le(b, soundId)
+  this = DrawList(b, c +% 1u32)
+}
+
+fun DrawList.emitCmd(&mut this, cmd: &DrawCmd) {
+  when (cmd) {
+    is DrawCmd.Clear -> this.emitClearRgba(cmd.rgba)
+    is DrawCmd.PushClip -> this.emitPushClip(Rect(cmd.x, cmd.y, cmd.w, cmd.h))
+    is DrawCmd.PopClip -> this.emitPopClip()
+    is DrawCmd.SetCamera -> this.emitSetCameraRaw(cmd.cx, cmd.cy, cmd.zoom, cmd.rot)
+    is DrawCmd.ResetCamera -> this.emitResetCamera()
+    is DrawCmd.Rect -> this.emitRect(Rect(cmd.x, cmd.y, cmd.w, cmd.h), colorFromRgbaU32(cmd.rgba), cmd.radius)
+    is DrawCmd.RectOutline ->
+      this.emitRectOutline(Rect(cmd.x, cmd.y, cmd.w, cmd.h), cmd.thickness, colorFromRgbaU32(cmd.rgba), cmd.radius)
+    is DrawCmd.Circle -> this.emitCircle(cmd.cx, cmd.cy, cmd.r, colorFromRgbaU32(cmd.rgba))
+    is DrawCmd.Line -> this.emitLine(Vec2(cmd.x1, cmd.y1), Vec2(cmd.x2, cmd.y2), cmd.thickness, colorFromRgbaU32(cmd.rgba))
+    is DrawCmd.Sprite ->
+      this.emitSpriteRaw(
+        cmd.texId,
+        Rect(cmd.sx, cmd.sy, cmd.sw, cmd.sh),
+        Rect(cmd.dx, cmd.dy, cmd.dw, cmd.dh),
+        cmd.rot,
+        cmd.flipFlags,
+        colorFromRgbaU32(cmd.tintRgba)
+      )
+    is DrawCmd.Text ->
+      this.emitText(cmd.x, cmd.y, cmd.fontSize, cmd.align, colorFromRgbaU32(cmd.rgba), cmd.text)
+    is DrawCmd.AudioPlay -> this.emitAudioPlay(cmd.soundId, cmd.volume, cmd.loopFlag)
+    is DrawCmd.AudioStop -> this.emitAudioStop(cmd.soundId)
+  }
+}
+
+// Wrap accumulated commands with the 12-byte CGFX stream header.
+fun DrawList.finish(&this): Bytes {
+  var out = Bytes.withCapacity(CGFX_HEADER_LEN + this.buf.len)
+  writeU32Le(out, CGFX_MAGIC)
+  writeU16Le(out, CGFX_VERSION)
+  writeU16Le(out, 0u16)
+  writeU32Le(out, this.count)
+  out.append(this.buf)
+  out
+}
+
+// ---- Command decoder (lossless roundtrip + host verification) -----------------------------
+
+data DecodedCmd(val cmd: DrawCmd, val nextPos: U64)
+
+impl Eq for DecodedCmd {
+  fun eq(&this, other: &DecodedCmd): Bool =
+    this.cmd == other.cmd && this.nextPos == other.nextPos
+}
+
+fun decodeDrawCmd(b: &Bytes, pos: U64): Result<DecodedCmd, String> {
+  if (!hasBytesAt(b, pos, 1u64)) { return Err("unexpected EOF reading opcode") }
+  val op = b[pos]
+  val p = pos + 1u64
+
+  if (op == CMD_CLEAR) {
+    if (!hasBytesAt(b, p, 4u64)) { return Err("truncated CMD_CLEAR") }
+    return Ok(DecodedCmd(DrawCmd.Clear(readU32Le(b, p)), p + 4u64))
+  }
+  if (op == CMD_PUSH_CLIP) {
+    if (!hasBytesAt(b, p, 16u64)) { return Err("truncated CMD_PUSH_CLIP") }
+    val x = readF32Le(b, p)
+    val y = readF32Le(b, p + 4u64)
+    val w = readF32Le(b, p + 8u64)
+    val h = readF32Le(b, p + 12u64)
+    return Ok(DecodedCmd(DrawCmd.PushClip(x, y, w, h), p + 16u64))
+  }
+  if (op == CMD_POP_CLIP) {
+    return Ok(DecodedCmd(DrawCmd.PopClip, p))
+  }
+  if (op == CMD_SET_CAMERA) {
+    if (!hasBytesAt(b, p, 16u64)) { return Err("truncated CMD_SET_CAMERA") }
+    val cx = readF32Le(b, p)
+    val cy = readF32Le(b, p + 4u64)
+    val zoom = readF32Le(b, p + 8u64)
+    val rot = readF32Le(b, p + 12u64)
+    return Ok(DecodedCmd(DrawCmd.SetCamera(cx, cy, zoom, rot), p + 16u64))
+  }
+  if (op == CMD_RESET_CAMERA) {
+    return Ok(DecodedCmd(DrawCmd.ResetCamera, p))
+  }
+  if (op == CMD_RECT) {
+    if (!hasBytesAt(b, p, 24u64)) { return Err("truncated CMD_RECT") }
+    val x = readF32Le(b, p)
+    val y = readF32Le(b, p + 4u64)
+    val w = readF32Le(b, p + 8u64)
+    val h = readF32Le(b, p + 12u64)
+    val rgbaVal = readU32Le(b, p + 16u64)
+    val rad = readF32Le(b, p + 20u64)
+    return Ok(DecodedCmd(DrawCmd.Rect(x, y, w, h, rgbaVal, rad), p + 24u64))
+  }
+  if (op == CMD_RECT_OUTLINE) {
+    if (!hasBytesAt(b, p, 28u64)) { return Err("truncated CMD_RECT_OUTLINE") }
+    val x = readF32Le(b, p)
+    val y = readF32Le(b, p + 4u64)
+    val w = readF32Le(b, p + 8u64)
+    val h = readF32Le(b, p + 12u64)
+    val thick = readF32Le(b, p + 16u64)
+    val rgbaVal = readU32Le(b, p + 20u64)
+    val rad = readF32Le(b, p + 24u64)
+    return Ok(DecodedCmd(DrawCmd.RectOutline(x, y, w, h, thick, rgbaVal, rad), p + 28u64))
+  }
+  if (op == CMD_CIRCLE) {
+    if (!hasBytesAt(b, p, 16u64)) { return Err("truncated CMD_CIRCLE") }
+    val cx = readF32Le(b, p)
+    val cy = readF32Le(b, p + 4u64)
+    val r = readF32Le(b, p + 8u64)
+    val rgbaVal = readU32Le(b, p + 12u64)
+    return Ok(DecodedCmd(DrawCmd.Circle(cx, cy, r, rgbaVal), p + 16u64))
+  }
+  if (op == CMD_LINE) {
+    if (!hasBytesAt(b, p, 24u64)) { return Err("truncated CMD_LINE") }
+    val x1 = readF32Le(b, p)
+    val y1 = readF32Le(b, p + 4u64)
+    val x2 = readF32Le(b, p + 8u64)
+    val y2 = readF32Le(b, p + 12u64)
+    val thick = readF32Le(b, p + 16u64)
+    val rgbaVal = readU32Le(b, p + 20u64)
+    return Ok(DecodedCmd(DrawCmd.Line(x1, y1, x2, y2, thick, rgbaVal), p + 24u64))
+  }
+  if (op == CMD_SPRITE) {
+    if (!hasBytesAt(b, p, 45u64)) { return Err("truncated CMD_SPRITE") }
+    val texId = readU32Le(b, p)
+    val sx = readF32Le(b, p + 4u64)
+    val sy = readF32Le(b, p + 8u64)
+    val sw = readF32Le(b, p + 12u64)
+    val sh = readF32Le(b, p + 16u64)
+    val dx = readF32Le(b, p + 20u64)
+    val dy = readF32Le(b, p + 24u64)
+    val dw = readF32Le(b, p + 28u64)
+    val dh = readF32Le(b, p + 32u64)
+    val rot = readF32Le(b, p + 36u64)
+    val flip = b[p + 40u64]
+    val tint = readU32Le(b, p + 41u64)
+    return Ok(DecodedCmd(DrawCmd.Sprite(texId, sx, sy, sw, sh, dx, dy, dw, dh, rot, flip, tint), p + 45u64))
+  }
+  if (op == CMD_TEXT) {
+    if (!hasBytesAt(b, p, 19u64)) { return Err("truncated CMD_TEXT header") }
+    val x = readF32Le(b, p)
+    val y = readF32Le(b, p + 4u64)
+    val fontSize = readF32Le(b, p + 8u64)
+    val align = b[p + 12u64]
+    val rgbaVal = readU32Le(b, p + 13u64)
+    val textLen = readU16Le(b, p + 17u64).toU64()
+    val textStart = p + 19u64
+    if (!hasBytesAt(b, textStart, textLen)) { return Err("truncated CMD_TEXT payload") }
+    val s = fromUtf8Lossy(copySliceBytes(b, textStart, textStart + textLen))
+    return Ok(DecodedCmd(DrawCmd.Text(x, y, fontSize, align, rgbaVal, s), textStart + textLen))
+  }
+  if (op == CMD_AUDIO_PLAY) {
+    if (!hasBytesAt(b, p, 9u64)) { return Err("truncated CMD_AUDIO_PLAY") }
+    val soundId = readU32Le(b, p)
+    val vol = readF32Le(b, p + 4u64)
+    val loopFlag = b[p + 8u64] != 0u8
+    return Ok(DecodedCmd(DrawCmd.AudioPlay(soundId, vol, loopFlag), p + 9u64))
+  }
+  if (op == CMD_AUDIO_STOP) {
+    if (!hasBytesAt(b, p, 4u64)) { return Err("truncated CMD_AUDIO_STOP") }
+    val soundId = readU32Le(b, p)
+    return Ok(DecodedCmd(DrawCmd.AudioStop(soundId), p + 4u64))
+  }
+
+  Err("unknown command opcode $op")
+}
+
+// Decode a complete CGFX binary stream (12-byte header + commands).
+fun decodeDrawStream(stream: &Bytes): Result<Buf<DrawCmd>, String> {
+  if (!hasBytesAt(stream, 0u64, CGFX_HEADER_LEN)) {
+    return Err("truncated CGFX header")
+  }
+  val magic = readU32Le(stream, 0u64)
+  if (magic != CGFX_MAGIC) {
+    return Err("invalid CGFX magic")
+  }
+  val version = readU16Le(stream, 4u64)
+  if (version != CGFX_VERSION) {
+    return Err("unsupported CGFX version $version")
+  }
+  val expectedCount = readU32Le(stream, 8u64).toU64()
+  var out = Buf<DrawCmd>()
+  var pos = CGFX_HEADER_LEN
+  var decoded = 0u64
+  while (pos < stream.len) decreases (stream.len - pos) {
+    val r = decodeDrawCmd(stream, pos)
+    val dc = when (r) {
+      is Ok -> r.value.share()
+      is Err -> return Err(r.error.share())
+    }
+    if (dc.nextPos <= pos) { return Err("decoder failed to advance") }
+    out.push(dc.cmd.share())
+    pos = dc.nextPos
+    decoded = decoded + 1u64
+  }
+  if (decoded != expectedCount) {
+    return Err("command count mismatch: header=$expectedCount decoded=$decoded")
+  }
+  Ok(out)
+}
+
+// ---- AudioQueue (collects audio cues and flushes into a DrawList) -------------------------
+
+enum AudioCmd {
+  Play(val soundId: U32, val volume: F32, val loopFlag: Bool),
+  Stop(val soundId: U32)
+}
+
+impl Eq for AudioCmd {
+  fun eq(&this, other: &AudioCmd): Bool = when (this) {
+    is AudioCmd.Play -> when (other) {
+      is AudioCmd.Play ->
+        this.soundId == other.soundId &&
+          this.volume.toBits() == other.volume.toBits() &&
+          this.loopFlag == other.loopFlag
+      else -> false
+    }
+    is AudioCmd.Stop -> when (other) {
+      is AudioCmd.Stop -> this.soundId == other.soundId
+      else -> false
+    }
+  }
+}
+
+data AudioQueue(val items: Buf<AudioCmd>)
+
+fun audioQueueNew(): AudioQueue = AudioQueue(Buf<AudioCmd>())
+
+fun AudioQueue.play(&mut this, soundId: U32, volume: F32, loopFlag: Bool) {
+  var list = this.items.share()
+  this = AudioQueue(Buf<AudioCmd>())
+  list.push(AudioCmd.Play(soundId, volume, loopFlag))
+  this = AudioQueue(list)
+}
+
+fun AudioQueue.stop(&mut this, soundId: U32) {
+  var list = this.items.share()
+  this = AudioQueue(Buf<AudioCmd>())
+  list.push(AudioCmd.Stop(soundId))
+  this = AudioQueue(list)
+}
+
+fun AudioQueue.len(&this): U64 = this.items.len
+
+fun AudioQueue.flushTo(&mut this, dl: &mut DrawList) {
+  var list = this.items.share()
+  this = AudioQueue(Buf<AudioCmd>())
+  for (i in 0u64 until list.len) {
+    val item = list[i].share()
+    when (item) {
+      is AudioCmd.Play -> dl.emitAudioPlay(item.soundId, item.volume, item.loopFlag)
+      is AudioCmd.Stop -> dl.emitAudioStop(item.soundId)
+    }
+  }
+}
+
+// ---- DrawQueue (Z-layer stable sorting before serializing to DrawList) --------------------
+
+data LayeredCmd(val layer: I32, val seq: U32, val cmd: DrawCmd)
+
+data DrawQueue(val items: Buf<LayeredCmd>, val nextSeq: U32)
+
+fun drawQueueNew(): DrawQueue = DrawQueue(Buf<LayeredCmd>(), 0u32)
+
+fun DrawQueue.len(&this): U64 = this.items.len
+
+fun DrawQueue.clear(&mut this) {
+  this = DrawQueue(Buf<LayeredCmd>(), 0u32)
+}
+
+fun DrawQueue.push(&mut this, layer: I32, cmd: DrawCmd) {
+  var list = this.items.share()
+  val s = this.nextSeq
+  this = DrawQueue(Buf<LayeredCmd>(), s)
+  list.push(LayeredCmd(layer, s, cmd))
+  this = DrawQueue(list, s +% 1u32)
+}
+
+fun DrawQueue.pushRect(&mut this, layer: I32, r: Rect, color: Color, radius: F32) {
+  this.push(layer, DrawCmd.Rect(r.x, r.y, r.w, r.h, color.toRgbaU32(), radius))
+}
+
+fun DrawQueue.pushCircle(&mut this, layer: I32, cx: F32, cy: F32, r: F32, color: Color) {
+  this.push(layer, DrawCmd.Circle(cx, cy, r, color.toRgbaU32()))
+}
+
+fun DrawQueue.pushSprite(&mut this, layer: I32, region: &SpriteRegion, dst: Rect, rot: F32, tint: Color) {
+  val ox = dst.x - region.pivot.x * dst.w
+  val oy = dst.y - region.pivot.y * dst.h
+  this.push(
+    layer,
+    DrawCmd.Sprite(
+      region.texId.id,
+      region.src.x,
+      region.src.y,
+      region.src.w,
+      region.src.h,
+      ox,
+      oy,
+      dst.w,
+      dst.h,
+      rot,
+      region.flipFlags,
+      tint.toRgbaU32()
+    )
+  )
+}
+
+fun DrawQueue.pushText(
+  &mut this,
+  layer: I32,
+  x: F32,
+  y: F32,
+  fontSize: F32,
+  align: U8,
+  color: Color,
+  text: &String
+) {
+  this.push(layer, DrawCmd.Text(x, y, fontSize, align, color.toRgbaU32(), text.share()))
+}
+
+private fun layeredLeq(items: &Buf<LayeredCmd>, aIdx: U64, bIdx: U64): Bool
+  requires aIdx < items.len && bIdx < items.len
+{
+  val la = items[aIdx].layer
+  val lb = items[bIdx].layer
+  if (la < lb) { return true }
+  if (la > lb) { return false }
+  items[aIdx].seq <= items[bIdx].seq
+}
+
+// Stable O(N log N) bottom-up merge sort on index buffer, then emit into `out`.
+fun DrawQueue.flushTo(&mut this, out: &mut DrawList) {
+  val n = this.items.len
+  if (n == 0u64) { return }
+  var order = Buf<U64>()
+  var scratch = Buf<U64>()
+  for (i in 0u64 until n) {
+    order.push(i)
+    scratch.push(i)
+  }
+
+  var width = 1u64
+  for (pass in 0u64 until 63u64) {
+    if (width >= n) { break }
+    var left = 0u64
+    while (left < n) decreases (n - left) {
+      val mid = if (n - left > width) { left + width } else { n }
+      val right = if (n - mid > width) { mid + width } else { n }
+      var i = left
+      var j = mid
+      for (k in left until right) {
+        if (i < mid && (j >= right || layeredLeq(this.items, order[i], order[j]))) {
+          scratch[k] = order[i]
+          i = i + 1u64
+        } else {
+          scratch[k] = order[j]
+          j = j + 1u64
+        }
+      }
+      for (k in left until right) {
+        order[k] = scratch[k]
+      }
+      left = right
+    }
+    width = width * 2u64
+  }
+
+  for (i in 0u64 until n) {
+    val idx = order[i]
+    if (idx < this.items.len) {
+      out.emitCmd(this.items[idx].cmd)
+    }
+  }
+  this = DrawQueue(Buf<LayeredCmd>(), 0u32)
+}

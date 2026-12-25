@@ -1,0 +1,255 @@
+package clever_gfx
+
+import std.strings.stringBuilder
+
+// Immediate-mode 2D game UI (`UiContext`) emitting directly to `DrawList`.
+// Designed for RPG / 2D MMO HUDs: panels, labels, HP/MP/XP/boss bars, buttons,
+// inventory/hotbar slot grids, and viewport-clamped tooltips.
+
+@derive(Eq)
+data UiTheme(
+  val panelBg: Color,
+  val panelBorder: Color,
+  val titleBg: Color,
+  val textColor: Color,
+  val mutedText: Color,
+  val buttonBg: Color,
+  val buttonHover: Color,
+  val buttonActive: Color,
+  val buttonBorder: Color,
+  val slotBg: Color,
+  val slotHover: Color,
+  val slotSelected: Color,
+  val slotBorder: Color,
+  val tooltipBg: Color,
+  val tooltipBorder: Color
+)
+
+fun uiDefaultTheme(): UiTheme =
+  UiTheme(
+    rgba(22u8, 26u8, 38u8, 232u8),
+    rgba(96u8, 114u8, 148u8, 255u8),
+    rgba(36u8, 44u8, 66u8, 245u8),
+    rgba(242u8, 245u8, 250u8, 255u8),
+    rgba(168u8, 180u8, 204u8, 255u8),
+    rgba(46u8, 62u8, 94u8, 255u8),
+    rgba(64u8, 88u8, 134u8, 255u8),
+    rgba(88u8, 122u8, 182u8, 255u8),
+    rgba(130u8, 158u8, 210u8, 255u8),
+    rgba(28u8, 34u8, 50u8, 235u8),
+    rgba(52u8, 66u8, 96u8, 245u8),
+    rgba(241u8, 196u8, 15u8, 255u8),
+    rgba(90u8, 106u8, 138u8, 255u8),
+    rgba(16u8, 19u8, 28u8, 245u8),
+    rgba(218u8, 178u8, 72u8, 255u8)
+  )
+
+data UiContext(val viewportW: F32, val viewportH: F32, val theme: UiTheme)
+
+impl Eq for UiContext {
+  fun eq(&this, other: &UiContext): Bool =
+    this.viewportW.toBits() == other.viewportW.toBits() &&
+      this.viewportH.toBits() == other.viewportH.toBits() &&
+      this.theme == other.theme
+}
+
+fun uiContextNew(viewportW: F32, viewportH: F32): UiContext =
+  UiContext(viewportW, viewportH, uiDefaultTheme())
+
+fun uiContextWithTheme(viewportW: F32, viewportH: F32, theme: UiTheme): UiContext =
+  UiContext(viewportW, viewportH, theme)
+
+// Framed panel with optional header title bar.
+fun uiPanel(dl: &mut DrawList, ui: &UiContext, bounds: Rect, title: &String) {
+  val radius = 6.0f32
+  dl.emitRect(bounds, ui.theme.panelBg, radius)
+  if (title.utf8.len > 0u64) {
+    val barH = minF32(28.0f32, bounds.h)
+    dl.emitRect(Rect(bounds.x, bounds.y, bounds.w, barH), ui.theme.titleBg, radius)
+    dl.emitText(
+      bounds.x + 10.0f32,
+      bounds.y + barH * 0.5f32 + 5.0f32,
+      14.0f32,
+      ALIGN_LEFT,
+      ui.theme.textColor,
+      title
+    )
+  }
+  dl.emitRectOutline(bounds, 2.0f32, ui.theme.panelBorder, radius)
+}
+
+// Single-line text label.
+fun uiLabel(
+  dl: &mut DrawList,
+  x: F32,
+  y: F32,
+  text: &String,
+  fontSize: F32,
+  align: U8,
+  color: Color
+) {
+  dl.emitText(x, y, fontSize, align, color, text)
+}
+
+// Progress / resource bar (HP, MP, XP, Boss health) with fill %, border, and optional centered label.
+fun uiBar(
+  dl: &mut DrawList,
+  bounds: Rect,
+  current: F32,
+  maxVal: F32,
+  fillColor: Color,
+  bgColor: Color,
+  borderColor: Color,
+  label: &String
+) {
+  val ratio = if (maxVal <= 0.0f32) {
+    0.0f32
+  } else {
+    clampF32(current / maxVal, 0.0f32, 1.0f32)
+  }
+  val radius = minF32(4.0f32, bounds.h * 0.25f32)
+  dl.emitRect(bounds, bgColor, radius)
+
+  val inner = bounds.inset(2.0f32)
+  val fillW = inner.w * ratio
+  if (fillW > 0.5f32 && inner.h > 0.5f32) {
+    dl.emitRect(Rect(inner.x, inner.y, fillW, inner.h), fillColor, maxF32(0.0f32, radius - 1.0f32))
+  }
+  dl.emitRectOutline(bounds, 1.5f32, borderColor, radius)
+
+  if (label.utf8.len > 0u64) {
+    val fontSize = clampF32(bounds.h * 0.58f32, 10.0f32, 18.0f32)
+    val cx = bounds.x + bounds.w * 0.5f32
+    val cy = bounds.y + bounds.h * 0.5f32 + fontSize * 0.35f32
+    dl.emitText(cx, cy, fontSize, ALIGN_CENTER, colorWhite(), label)
+  }
+}
+
+// Immediate-mode button with hover/press feedback; returns true on left-click trigger.
+fun uiButton(
+  dl: &mut DrawList,
+  ui: &UiContext,
+  inp: &InputState,
+  bounds: Rect,
+  label: &String
+): Bool {
+  val hovered = bounds.containsPoint(inp.mousePos())
+  val pressed = hovered && inp.isMouseDown(MOUSE_LEFT)
+  val clicked = hovered && inp.isMouseJustPressed(MOUSE_LEFT)
+
+  val bg = if (pressed) {
+    ui.theme.buttonActive
+  } else if (hovered) {
+    ui.theme.buttonHover
+  } else {
+    ui.theme.buttonBg
+  }
+  val border = if (hovered) { ui.theme.slotSelected } else { ui.theme.buttonBorder }
+
+  dl.emitRect(bounds, bg, 5.0f32)
+  dl.emitRectOutline(bounds, 2.0f32, border, 5.0f32)
+
+  if (label.utf8.len > 0u64) {
+    val fontSize = clampF32(bounds.h * 0.44f32, 11.0f32, 18.0f32)
+    val cx = bounds.x + bounds.w * 0.5f32
+    val cy = bounds.y + bounds.h * 0.5f32 + fontSize * 0.35f32
+    dl.emitText(cx, cy, fontSize, ALIGN_CENTER, ui.theme.textColor, label)
+  }
+
+  clicked
+}
+
+@derive(Eq)
+data SlotGridResult(val hoveredIndex: I32, val clickedIndex: I32)
+
+// Inventory / hotbar slot grid with hover & selection highlight, returning hovered & clicked index (-1 if none).
+fun uiSlotGrid(
+  dl: &mut DrawList,
+  ui: &UiContext,
+  inp: &InputState,
+  origin: Vec2,
+  cols: U32,
+  rows: U32,
+  slotSize: F32,
+  gap: F32,
+  selectedIndex: I32
+): SlotGridResult {
+  var hoveredIdx = -1i32
+  var clickedIdx = -1i32
+  val mpos = inp.mousePos()
+  val justClicked = inp.isMouseJustPressed(MOUSE_LEFT)
+  val step = slotSize + gap
+
+  var idx = 0i32
+  for (r in 0u64 until rows.toU64()) {
+    for (c in 0u64 until cols.toU64()) {
+      val sx = origin.x + c.truncU32().toF32() * step
+      val sy = origin.y + r.truncU32().toF32() * step
+      val cell = Rect(sx, sy, slotSize, slotSize)
+      val isHovered = cell.containsPoint(mpos)
+      val isSelected = idx == selectedIndex
+
+      if (isHovered) {
+        hoveredIdx = idx
+        if (justClicked) {
+          clickedIdx = idx
+        }
+      }
+
+      val bg = if (isHovered) { ui.theme.slotHover } else { ui.theme.slotBg }
+      val border = if (isSelected) {
+        ui.theme.slotSelected
+      } else if (isHovered) {
+        ui.theme.buttonBorder
+      } else {
+        ui.theme.slotBorder
+      }
+      val borderW = if (isSelected) { 2.5f32 } else { 1.5f32 }
+
+      dl.emitRect(cell, bg, 4.0f32)
+      dl.emitRectOutline(cell, borderW, border, 4.0f32)
+
+      // Slot hotkey number (1-based) in top-left corner
+      var sb = stringBuilder()
+      sb.addI64((idx + 1i32).toI64())
+      dl.emitText(sx + 5.0f32, sy + 13.0f32, 11.0f32, ALIGN_LEFT, ui.theme.mutedText, sb.build())
+
+      idx = idx + 1i32
+    }
+  }
+
+  SlotGridResult(hoveredIdx, clickedIdx)
+}
+
+// Compute a tooltip rectangle offset from `anchor` and clamped inside viewport bounds.
+fun uiTooltipRect(ui: &UiContext, anchor: Vec2, width: F32, height: F32, margin: F32): Rect {
+  val w = minF32(maxF32(width, 0.0f32), maxF32(0.0f32, ui.viewportW - margin * 2.0f32))
+  val h = minF32(maxF32(height, 0.0f32), maxF32(0.0f32, ui.viewportH - margin * 2.0f32))
+  val desiredX = anchor.x + 14.0f32
+  val desiredY = anchor.y + 14.0f32
+  val maxX = maxF32(margin, ui.viewportW - margin - w)
+  val maxY = maxF32(margin, ui.viewportH - margin - h)
+  val cx = clampF32(desiredX, margin, maxX)
+  val cy = clampF32(desiredY, margin, maxY)
+  Rect(cx, cy, w, h)
+}
+
+// Draw a viewport-clamped tooltip box with title and body text, returning its final clamped Rect.
+fun uiTooltip(
+  dl: &mut DrawList,
+  ui: &UiContext,
+  anchor: Vec2,
+  title: &String,
+  body: &String,
+  width: F32
+): Rect {
+  val height = if (body.utf8.len > 0u64) { 56.0f32 } else { 32.0f32 }
+  val box = uiTooltipRect(ui, anchor, width, height, 8.0f32)
+  dl.emitRect(box, ui.theme.tooltipBg, 5.0f32)
+  dl.emitRectOutline(box, 1.5f32, ui.theme.tooltipBorder, 5.0f32)
+  dl.emitText(box.x + 10.0f32, box.y + 20.0f32, 14.0f32, ALIGN_LEFT, ui.theme.slotSelected, title)
+  if (body.utf8.len > 0u64) {
+    dl.emitText(box.x + 10.0f32, box.y + 40.0f32, 12.0f32, ALIGN_LEFT, ui.theme.textColor, body)
+  }
+  box
+}

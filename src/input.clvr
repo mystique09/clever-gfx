@@ -1,0 +1,338 @@
+package clever_gfx
+
+// Input state (edge-tracked keyboard, mouse, wheel, touch, text) and binary INP1 frame codec.
+//
+// Binary input packet layout ("INP1", little-endian):
+//   [0..4)   magic        = "INP1" (0x49, 0x4E, 0x50, 0x31 => LE U32 0x31504E49)
+//   [4..8)   mouseX       = F32 LE
+//   [8..12)  mouseY       = F32 LE
+//   [12..16) wheelX       = F32 LE
+//   [16..20) wheelY       = F32 LE
+//   [20]     mouseButtons = U8 bitmask (bit0=left, bit1=middle, bit2=right)
+//   [21]     keyCount     = U8
+//   [22]     touchCount   = U8
+//   [23]     textCount    = U8
+//   keys[keyCount]:       U16 LE each (2B)
+//   touches[touchCount]:  id:U32(4B) + x:F32(4B) + y:F32(4B) + phase:U8(1B) (13B)
+//   text[textCount]:      U32 LE Unicode codepoint each (4B)
+
+const INP_MAGIC: U32 = 0x31504E49u32 // "INP1" in little-endian bytes
+const INP_HEADER_LEN: U64 = 24u64
+
+// Key codes (aligned with DOM keyCode / ASCII for zero-overhead web & native mapping)
+const KEY_NONE: U16 = 0u16
+const KEY_BACKSPACE: U16 = 8u16
+const KEY_TAB: U16 = 9u16
+const KEY_ENTER: U16 = 13u16
+const KEY_SHIFT: U16 = 16u16
+const KEY_CTRL: U16 = 17u16
+const KEY_ALT: U16 = 18u16
+const KEY_ESCAPE: U16 = 27u16
+const KEY_SPACE: U16 = 32u16
+const KEY_LEFT: U16 = 37u16
+const KEY_UP: U16 = 38u16
+const KEY_RIGHT: U16 = 39u16
+const KEY_DOWN: U16 = 40u16
+
+const KEY_0: U16 = 48u16
+const KEY_1: U16 = 49u16
+const KEY_2: U16 = 50u16
+const KEY_3: U16 = 51u16
+const KEY_4: U16 = 52u16
+const KEY_5: U16 = 53u16
+const KEY_6: U16 = 54u16
+const KEY_7: U16 = 55u16
+const KEY_8: U16 = 56u16
+const KEY_9: U16 = 57u16
+
+const KEY_A: U16 = 65u16
+const KEY_B: U16 = 66u16
+const KEY_C: U16 = 67u16
+const KEY_D: U16 = 68u16
+const KEY_E: U16 = 69u16
+const KEY_F: U16 = 70u16
+const KEY_G: U16 = 71u16
+const KEY_H: U16 = 72u16
+const KEY_I: U16 = 73u16
+const KEY_J: U16 = 74u16
+const KEY_K: U16 = 75u16
+const KEY_L: U16 = 76u16
+const KEY_M: U16 = 77u16
+const KEY_N: U16 = 78u16
+const KEY_O: U16 = 79u16
+const KEY_P: U16 = 80u16
+const KEY_Q: U16 = 81u16
+const KEY_R: U16 = 82u16
+const KEY_S: U16 = 83u16
+const KEY_T: U16 = 84u16
+const KEY_U: U16 = 85u16
+const KEY_V: U16 = 86u16
+const KEY_W: U16 = 87u16
+const KEY_X: U16 = 88u16
+const KEY_Y: U16 = 89u16
+const KEY_Z: U16 = 90u16
+
+const KEY_F1: U16 = 112u16
+const KEY_F2: U16 = 113u16
+const KEY_F3: U16 = 114u16
+const KEY_F4: U16 = 115u16
+const KEY_F5: U16 = 116u16
+const KEY_F6: U16 = 117u16
+const KEY_F7: U16 = 118u16
+const KEY_F8: U16 = 119u16
+const KEY_F9: U16 = 120u16
+const KEY_F10: U16 = 121u16
+const KEY_F11: U16 = 122u16
+const KEY_F12: U16 = 123u16
+
+// Mouse button indices & bitmasks
+const MOUSE_LEFT: U8 = 0u8
+const MOUSE_MIDDLE: U8 = 1u8
+const MOUSE_RIGHT: U8 = 2u8
+
+const MOUSE_BIT_LEFT: U8 = 1u8
+const MOUSE_BIT_MIDDLE: U8 = 2u8
+const MOUSE_BIT_RIGHT: U8 = 4u8
+
+// Touch pointer phases
+const TOUCH_DOWN: U8 = 1u8
+const TOUCH_MOVE: U8 = 2u8
+const TOUCH_UP: U8 = 3u8
+const TOUCH_CANCEL: U8 = 4u8
+
+data TouchPoint(val id: U32, val x: F32, val y: F32, val phase: U8)
+
+impl Eq for TouchPoint {
+  fun eq(&this, other: &TouchPoint): Bool =
+    this.id == other.id &&
+      this.x.toBits() == other.x.toBits() &&
+      this.y.toBits() == other.y.toBits() &&
+      this.phase == other.phase
+}
+
+data InputState(
+  val keysDown: Buf<U16>,
+  val prevKeysDown: Buf<U16>,
+  val mouseX: F32,
+  val mouseY: F32,
+  val prevMouseX: F32,
+  val prevMouseY: F32,
+  val mouseButtons: U8,
+  val prevMouseButtons: U8,
+  val wheelX: F32,
+  val wheelY: F32,
+  val touches: Buf<TouchPoint>,
+  val textQueue: Buf<U32>
+)
+
+private fun cloneKeys(src: &Buf<U16>): Buf<U16> {
+  var out = Buf<U16>()
+  for (i in 0u64 until src.len) {
+    out.push(src[i])
+  }
+  out
+}
+
+private fun cloneTouches(src: &Buf<TouchPoint>): Buf<TouchPoint> {
+  var out = Buf<TouchPoint>()
+  for (i in 0u64 until src.len) {
+    val t = src[i]
+    out.push(TouchPoint(t.id, t.x, t.y, t.phase))
+  }
+  out
+}
+
+private fun cloneU32s(src: &Buf<U32>): Buf<U32> {
+  var out = Buf<U32>()
+  for (i in 0u64 until src.len) {
+    out.push(src[i])
+  }
+  out
+}
+
+private fun containsKey(keys: &Buf<U16>, code: U16): Bool {
+  for (i in 0u64 until keys.len) {
+    if (keys[i] == code) { return true }
+  }
+  false
+}
+
+private fun mouseBit(btn: U8): U8 =
+  if (btn == MOUSE_LEFT) {
+    MOUSE_BIT_LEFT
+  } else if (btn == MOUSE_MIDDLE) {
+    MOUSE_BIT_MIDDLE
+  } else if (btn == MOUSE_RIGHT) {
+    MOUSE_BIT_RIGHT
+  } else {
+    0u8
+  }
+
+fun inputEmpty(): InputState =
+  InputState(
+    Buf<U16>(),
+    Buf<U16>(),
+    0.0f32,
+    0.0f32,
+    0.0f32,
+    0.0f32,
+    0u8,
+    0u8,
+    0.0f32,
+    0.0f32,
+    Buf<TouchPoint>(),
+    Buf<U32>()
+  )
+
+// Convenience constructor for single-frame mouse-only input (e.g. WASM demo exports).
+fun inputFromMouse(mouseX: F32, mouseY: F32, leftDown: Bool, prevLeftDown: Bool): InputState {
+  val curBits = if (leftDown) { MOUSE_BIT_LEFT } else { 0u8 }
+  val prevBits = if (prevLeftDown) { MOUSE_BIT_LEFT } else { 0u8 }
+  InputState(
+    Buf<U16>(),
+    Buf<U16>(),
+    mouseX,
+    mouseY,
+    mouseX,
+    mouseY,
+    curBits,
+    prevBits,
+    0.0f32,
+    0.0f32,
+    Buf<TouchPoint>(),
+    Buf<U32>()
+  )
+}
+
+fun InputState.advanceFrame(
+  &this,
+  nextKeys: &Buf<U16>,
+  mouseX: F32,
+  mouseY: F32,
+  mouseButtons: U8,
+  wheelX: F32,
+  wheelY: F32,
+  touches: &Buf<TouchPoint>,
+  textQueue: &Buf<U32>
+): InputState =
+  InputState(
+    cloneKeys(nextKeys),
+    cloneKeys(this.keysDown),
+    mouseX,
+    mouseY,
+    this.mouseX,
+    this.mouseY,
+    mouseButtons,
+    this.mouseButtons,
+    wheelX,
+    wheelY,
+    cloneTouches(touches),
+    cloneU32s(textQueue)
+  )
+
+fun InputState.isKeyDown(&this, key: U16): Bool = containsKey(this.keysDown, key)
+
+fun InputState.isKeyJustPressed(&this, key: U16): Bool =
+  containsKey(this.keysDown, key) && !containsKey(this.prevKeysDown, key)
+
+fun InputState.isKeyJustReleased(&this, key: U16): Bool =
+  !containsKey(this.keysDown, key) && containsKey(this.prevKeysDown, key)
+
+fun InputState.isMouseDown(&this, btn: U8): Bool =
+  (this.mouseButtons & mouseBit(btn)) != 0u8
+
+fun InputState.isMouseJustPressed(&this, btn: U8): Bool {
+  val bit = mouseBit(btn)
+  (this.mouseButtons & bit) != 0u8 && (this.prevMouseButtons & bit) == 0u8
+}
+
+fun InputState.isMouseJustReleased(&this, btn: U8): Bool {
+  val bit = mouseBit(btn)
+  (this.mouseButtons & bit) == 0u8 && (this.prevMouseButtons & bit) != 0u8
+}
+
+fun InputState.mousePos(&this): Vec2 = Vec2(this.mouseX, this.mouseY)
+
+fun InputState.mouseDelta(&this): Vec2 =
+  Vec2(this.mouseX - this.prevMouseX, this.mouseY - this.prevMouseY)
+
+// ---- Binary input packet encoder / decoder ------------------------------------------------
+
+fun encodeInputPacket(st: &InputState): Bytes {
+  val keyCount = if (st.keysDown.len > 255u64) { 255u64 } else { st.keysDown.len }
+  val touchCount = if (st.touches.len > 255u64) { 255u64 } else { st.touches.len }
+  val textCount = if (st.textQueue.len > 255u64) { 255u64 } else { st.textQueue.len }
+  val cap = INP_HEADER_LEN + keyCount * 2u64 + touchCount * 13u64 + textCount * 4u64
+  var out = Bytes.withCapacity(cap)
+  writeU32Le(out, INP_MAGIC)
+  writeF32Le(out, st.mouseX)
+  writeF32Le(out, st.mouseY)
+  writeF32Le(out, st.wheelX)
+  writeF32Le(out, st.wheelY)
+  out.push(st.mouseButtons)
+  out.push(keyCount.truncU8())
+  out.push(touchCount.truncU8())
+  out.push(textCount.truncU8())
+  for (i in 0u64 until keyCount) {
+    writeU16Le(out, st.keysDown[i])
+  }
+  for (i in 0u64 until touchCount) {
+    val t = st.touches[i]
+    writeU32Le(out, t.id)
+    writeF32Le(out, t.x)
+    writeF32Le(out, t.y)
+    out.push(t.phase)
+  }
+  for (i in 0u64 until textCount) {
+    writeU32Le(out, st.textQueue[i])
+  }
+  out
+}
+
+// Decode a binary INP1 frame packet and shift previous-frame state from `prev` for edge detection.
+fun decodeInputPacket(prev: &InputState, pkt: &Bytes): Result<InputState, String> {
+  if (!hasBytesAt(pkt, 0u64, INP_HEADER_LEN)) {
+    return Err("truncated INP1 header")
+  }
+  if (readU32Le(pkt, 0u64) != INP_MAGIC) {
+    return Err("invalid INP1 magic")
+  }
+  val mx = readF32Le(pkt, 4u64)
+  val my = readF32Le(pkt, 8u64)
+  val wx = readF32Le(pkt, 12u64)
+  val wy = readF32Le(pkt, 16u64)
+  val buttons = pkt[20u64]
+  val keyCount = pkt[21u64].toU64()
+  val touchCount = pkt[22u64].toU64()
+  val textCount = pkt[23u64].toU64()
+
+  val bodyNeed = keyCount * 2u64 + touchCount * 13u64 + textCount * 4u64
+  if (!hasBytesAt(pkt, INP_HEADER_LEN, bodyNeed)) {
+    return Err("truncated INP1 payload")
+  }
+
+  var p = INP_HEADER_LEN
+  var keys = Buf<U16>()
+  for (i in 0u64 until keyCount) {
+    keys.push(readU16Le(pkt, p))
+    p = p + 2u64
+  }
+
+  var touches = Buf<TouchPoint>()
+  for (i in 0u64 until touchCount) {
+    val tid = readU32Le(pkt, p)
+    val tx = readF32Le(pkt, p + 4u64)
+    val ty = readF32Le(pkt, p + 8u64)
+    val phase = pkt[p + 12u64]
+    touches.push(TouchPoint(tid, tx, ty, phase))
+    p = p + 13u64
+  }
+
+  var textQueue = Buf<U32>()
+  for (i in 0u64 until textCount) {
+    textQueue.push(readU32Le(pkt, p))
+    p = p + 4u64
+  }
+
+  Ok(prev.advanceFrame(keys, mx, my, buttons, wx, wy, touches, textQueue))
+}
