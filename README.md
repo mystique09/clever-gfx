@@ -1,5 +1,8 @@
 # clever-gfx (`v0.2.0`)
 
+> [!WARNING]
+> **Experimental — Not Production-Ready.** This library targets CleverLang `0.4` (beta) and is under active early development. The CGFX binary command format, immediate-mode UI APIs, WebGL2/Canvas2D web bridge, and C11 Raylib/SDL3 host backends have not been battle-tested in production and may undergo breaking changes before `1.0`.
+
 Pure CleverLang (`0.4.3`) zero-FFI 2D game graphics command-buffer renderer, fluent `Frame` facade, themed immediate-mode UI, camera, sprite atlas/animation, and input library — targeting **Web (WebGL2 GPU-batched + Canvas2D fallback + Web Audio)** and **Native Desktop (C11 Raylib & SDL3 host backends)**.
 
 - **Zero `unsafe`**, **zero `extern`**, **zero external packages** (`std` only).
