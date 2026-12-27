@@ -7,7 +7,7 @@ Pure CleverLang (`0.4.3`) zero-FFI 2D game graphics command-buffer renderer, flu
 
 - **Zero `unsafe`**, **zero `extern`**, **zero external packages** (`std` only).
 - **100% backwards-compatible `CGFX` v1 binary command stream**: every frame compiles world draws, Z-layered sprites, camera transforms, clipped UI, and audio cues into one compact little-endian `Bytes` buffer.
-- **203 property-based & specification laws** verified with `clever test src/laws.clvr --n 100`.
+- **47 custom property-based & specification laws** (`203` total with prelude/std, `0` failed) verified with `clever test src/laws.clvr --n 100`.
 
 ## Architecture
 
@@ -184,7 +184,7 @@ Key entry points: `cgfx_sdl3_init`, `cgfx_sdl3_register_texture`, `cgfx_sdl3_set
 ## Building & Verification
 
 ```powershell
-# Type-check modules, laws, and demos
+# Type-check modules, laws, and demos (zero external dependencies; std only)
 clever check src/frame.clvr
 clever check src/theme.clvr
 clever check src/ui.clvr
@@ -192,7 +192,7 @@ clever check src/laws.clvr
 clever check examples/hud_demo.clvr
 clever check examples/showcase_demo.clvr
 
-# Run all 203 property-based and specification laws
+# Run all 47 custom laws (203 total with prelude/std)
 clever test src/laws.clvr --n 100
 
 # Verify both demo frames end-to-end via native C backend
@@ -200,6 +200,24 @@ clever run examples/hud_demo.clvr verifyDemoFrame 1280.0 720.0 640.0 670.0 true 
 clever run examples/showcase_demo.clvr verifyShowcaseFrame 1280.0 720.0 150.0 120.0 true 1.25 --target c
 ```
 
+## Module Layout
+
+| File | Responsibility |
+| --- | --- |
+| `src/clever_gfx.clvr` | Root package header & module overview |
+| `src/math2d.clvr` | `Vec2`, `Rect`, `Color`, `Transform2D`, `Camera2D` (projection, culling, smooth follow) |
+| `src/input.clvr` | `InputState` (edge tracking, text queue) & `INP1` binary packet decoder |
+| `src/atlas.clvr` | `TextureId`, `SpriteRegion`, `SpriteAtlas`, `AnimClip`, `AnimPlayer` |
+| `src/cmd.clvr` | `DrawList` (`CGFX` v1 encoder/decoder), Z-sorted `DrawQueue`, `AudioQueue` |
+| `src/frame.clvr` | Fluent `Frame` facade & shape/sprite/text draw builders |
+| `src/theme.clvr` | `UiTheme` presets (`Dark`, `Light`, `RPG`) & fluent modifiers |
+| `src/ui.clvr` | Stateful immediate-mode `Ui` widgets & legacy compatibility helpers |
+| `src/laws.clvr` | 47 custom property-based & binary-format specification laws |
+| `examples/hud_demo.clvr` | Exported 2D RPG HUD & camera/sprite scene demo |
+| `examples/showcase_demo.clvr` | Interactive v0.2.0 widget & theme switcher showcase demo |
+| `web/` | `clever_gfx_webgl2.mjs` (GPU-batched WebGL2), `clever_gfx_bridge.mjs` (Canvas2D fallback, Web Audio, asset manifest, `INP1`, WASM/JS loaders), and `index.html` |
+| `host/` | C11 `clever_gfx_abi.h`, Raylib 5 (`clever_gfx_raylib.c`), and SDL3 (`clever_gfx_sdl3.c`) desktop host backends |
+
 ## License
 
-MIT
+Licensed under the [MIT License](LICENSE).
